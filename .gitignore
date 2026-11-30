@@ -16,3 +16,6 @@
 # Backups
 *.bak
 *.old
+
+# beads runtime lock
+.beads.gate.lock
