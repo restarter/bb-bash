@@ -96,6 +96,51 @@ teardown() {
     [ "$REPO" = "bbrepo" ]
 }
 
+@test "resolve_workspace_repo: accepts bitbucket.org and ssh.bitbucket.org SSH URLs" {
+    local url
+    for url in \
+        "git@bitbucket.org:myws/myrepo.git" \
+        "ssh://git@bitbucket.org/myws/myrepo.git" \
+        "git@ssh.bitbucket.org:myws/myrepo.git" \
+        "ssh://git@ssh.bitbucket.org/myws/myrepo.git"; do
+        echo "url: $url"
+        stub_git "origin=$url"
+        unset WORKSPACE REPO BB_BASH_WORKSPACE BB_BASH_REPO BB_BASH_REMOTE
+        resolve_workspace_repo
+        [ "$WORKSPACE" = "myws" ]
+        [ "$REPO" = "myrepo" ]
+    done
+}
+
+@test "resolve_workspace_repo: scan finds a non-origin ssh.bitbucket.org remote" {
+    stub_git "origin=git@github.com:u/r.git" "bb=git@ssh.bitbucket.org:bbws/bbrepo.git"
+    unset WORKSPACE REPO BB_BASH_WORKSPACE BB_BASH_REPO BB_BASH_REMOTE
+    resolve_workspace_repo
+    [ "$WORKSPACE" = "bbws" ]
+    [ "$REPO" = "bbrepo" ]
+}
+
+@test "resolve_workspace_repo: still refuses look-alike hosts and other subdomains" {
+    local url
+    for url in \
+        "git@evilbitbucket.org:foo/bar.git" \
+        "git@bitbucket.org.evil.com:foo/bar.git" \
+        "git@ssh.bitbucket.org.evil.com:foo/bar.git" \
+        "git@evilssh.bitbucket.org:foo/bar.git" \
+        "git@evil.ssh.bitbucket.org:foo/bar.git" \
+        "git@sshxbitbucket.org:foo/bar.git" \
+        "git@foo.bitbucket.org:foo/bar.git"; do
+        echo "url: $url"
+        stub_git "origin=$url"
+        export BB_BASH_WORKSPACE="envws"
+        export BB_BASH_REPO="envrepo"
+        unset BB_BASH_REMOTE WORKSPACE REPO
+        resolve_workspace_repo
+        [ "$WORKSPACE" = "envws" ]
+        [ "$REPO" = "envrepo" ]
+    done
+}
+
 @test "api_post --soft: returns body on 4xx with non-zero exit" {
     stub_curl '{"error":{"message":"not found"}}' 404
     run api_post --soft "/some/endpoint" '{}'

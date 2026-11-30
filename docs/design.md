@@ -21,8 +21,8 @@ The script is divided into clearly-labeled sections (line numbers shift over tim
 When `resolve_workspace_repo` runs at script start, it resolves `WORKSPACE` and `REPO` in this order:
 
 1. **`BB_BASH_REMOTE=<name>` env var** — use this exact remote's URL
-2. **`origin` remote** if its URL matches `(^|@|/)bitbucket\.org[:/]`
-3. **First remote** whose URL matches `(^|@|/)bitbucket\.org[:/]` (covers `bb`, `bitbucket`, `upstream`, ...)
+2. **`origin` remote** if its URL matches `(^|@|/)(ssh\.)?bitbucket\.org[:/]`
+3. **First remote** whose URL matches `(^|@|/)(ssh\.)?bitbucket\.org[:/]` (covers `bb`, `bitbucket`, `upstream`, ...)
 4. **Fallback** to `BB_BASH_WORKSPACE` + `BB_BASH_REPO` env vars
 5. **Error** with a multi-line help message listing the four resolution sources attempted
 
@@ -32,7 +32,7 @@ Each step short-circuits as soon as it produces a parseable URL.
 
 Two formats supported:
 
-- SSH: `git@bitbucket.org:workspace/repo.git`
+- SSH: `git@bitbucket.org:workspace/repo.git` or `git@ssh.bitbucket.org:workspace/repo.git` (also as `ssh://git@<host>/workspace/repo.git`, without a port)
 - HTTPS: `https://[user@]bitbucket.org/workspace/repo.git`
 
 Normalization order (per source URL):
@@ -46,10 +46,11 @@ Normalization order (per source URL):
 
 ## Host-match safety
 
-The check `[[ "$url" =~ (^|@|/)bitbucket\.org[:/] ]]` uses anchored regex to reject false positives like:
+The check `[[ "$url" =~ (^|@|/)(ssh\.)?bitbucket\.org[:/] ]]` uses anchored regex to reject false positives like:
 
 - `git@evil.bitbucket.org.attacker.com:foo/bar.git` (the literal `bitbucket.org` appears but not in the host position)
 - `https://example.com?ref=bitbucket.org/...` (in query, not host)
+- `git@foo.bitbucket.org:foo/bar.git` (`ssh.` is the only subdomain accepted)
 
 ## Env precedence (full)
 

@@ -55,8 +55,8 @@ set -euo pipefail
 # Resolve workspace/repo from git remote (or env override).
 # Precedence:
 #   1. $BB_BASH_REMOTE → use that remote's URL
-#   2. 'origin' if its URL matches bitbucket.org
-#   3. First remote whose URL matches bitbucket.org
+#   2. 'origin' if its URL host is bitbucket.org or ssh.bitbucket.org
+#   3. First remote whose URL host is one of those two
 #   4. $BB_BASH_WORKSPACE + $BB_BASH_REPO env vars
 #   5. Error with help
 resolve_workspace_repo() {
@@ -66,12 +66,12 @@ resolve_workspace_repo() {
             || die "BB_BASH_REMOTE='$BB_BASH_REMOTE' is not a known git remote in this directory"
     else
         url=$(git remote get-url origin 2>/dev/null || true)
-        if ! [[ "$url" =~ (^|@|/)bitbucket\.org[:/] ]]; then
+        if ! [[ "$url" =~ (^|@|/)(ssh\.)?bitbucket\.org[:/] ]]; then
             url=""
             for remote in $(git remote 2>/dev/null); do
                 local candidate
                 candidate=$(git remote get-url -- "$remote" 2>/dev/null || true)
-                if [[ "$candidate" =~ (^|@|/)bitbucket\.org[:/] ]]; then
+                if [[ "$candidate" =~ (^|@|/)(ssh\.)?bitbucket\.org[:/] ]]; then
                     url="$candidate"
                     break
                 fi
@@ -104,8 +104,8 @@ resolve_workspace_repo() {
             die "Cannot resolve Bitbucket workspace/repo.
 Tried in order:
   1. \$BB_BASH_REMOTE env var
-  2. 'origin' remote (must point to bitbucket.org)
-  3. Any remote pointing to bitbucket.org
+  2. 'origin' remote (must point to bitbucket.org or ssh.bitbucket.org)
+  3. Any remote pointing to bitbucket.org or ssh.bitbucket.org
   4. \$BB_BASH_WORKSPACE and \$BB_BASH_REPO env vars
 
 Set env vars or run from a directory inside a bitbucket.org repo."
@@ -1808,7 +1808,7 @@ usage() {
     echo "  BB_BASH_TOKEN          Bitbucket API token       (required)"
     echo "  BB_BASH_WORKSPACE      Bitbucket workspace       (optional, auto-detected from git remote)"
     echo "  BB_BASH_REPO           Repository slug           (optional, auto-detected from git remote)"
-    echo "  BB_BASH_REMOTE         Git remote name override  (optional, default: scan for bitbucket.org)"
+    echo "  BB_BASH_REMOTE         Git remote name override  (optional, default: scan for bitbucket.org or ssh.bitbucket.org)"
     echo "  BB_BASH_REF            Git ref for install-agent (optional, default: main)"
     echo "  BB_BASH_PIPELINE_SCAN  Recent pipelines scanned   (optional, default: 20, max: 100)"
     echo "  BB_BASH_MAX_PAGES     Collection page safety cap  (optional, default: 100, max: 1000)"

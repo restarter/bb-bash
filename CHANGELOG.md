@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pr list` prints a `[draft]` marker after the state bracket for draft PRs, and `pr show` gained a `Draft:` line. The state bracket itself is unchanged, so anything parsing `[OPEN]` keeps working — but the `pr list` line is an output contract the AI artifacts point agents at, hence Changed rather than Added. (bb-bash-smx)
 - `api_put` gained a `--soft` mode mirroring `api_post`, and `batch_action` now takes optional `--method` / `--body` (defaulting to `POST` and `{}`) plus a fatal arm for an unrecognized flag, which previously fell through into the label position. `pr approve`, `pr decline` and `pr request-changes` send exactly what they sent before — now pinned by a test, since nothing asserted a batch call's outbound method or body until now. (bb-bash-smx)
 
+### Fixed
+- Workspace/repo auto-detection now accepts remotes on `ssh.bitbucket.org` (for example `git@ssh.bitbucket.org:ws/repo.git`) alongside `bitbucket.org`. Previously they were skipped, and commands failed with "Cannot resolve Bitbucket workspace/repo" unless `BB_BASH_REMOTE` named the remote or the workspace/repo env vars were set. Look-alike hosts and every other subdomain are still skipped. (bb-bash-pz2)
+
 ## [0.3.2] - 2026-08-25
 
 ### Added
