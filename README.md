@@ -154,7 +154,7 @@ Line numbers are real file line numbers, not diff line numbers.
 
 `bbb` resolves workspace/repo per invocation. See [docs/design.md](docs/design.md) for the authoritative precedence chain. tl;dr:
 
-- Inside a `bitbucket.org` git repo → workspace/repo derived from `origin` (or first matching remote).
+- Inside a git repo with a `bitbucket.org` or `ssh.bitbucket.org` remote → workspace/repo derived from `origin` (or first matching remote).
 - Outside a git repo, or for one-off overrides → set env vars:
 
   ```bash
