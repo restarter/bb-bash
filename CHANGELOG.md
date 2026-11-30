@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-11-30
+
 ### Added
 - `bbb pr draft <id> [id ...]` / `bbb pr ready <id> [id ...]` — toggle a PR between draft and ready-for-review. Batch-capable, and idempotent: Bitbucket returns 200 when the flag already holds the value being set. Draft is a boolean on the PR rather than a state — a draft PR is `state=OPEN, draft=true` — so `pr list --state=open` still returns drafts and there is no `--state=draft`. (bb-bash-smx)
 - `bbb pr create ... --draft` — open the new PR directly as a draft. The flag may appear anywhere after the title and is removed before the remaining arguments are joined into the description; it is rejected in the target or title position, so `bbb pr create main --draft` no longer creates a PR titled `--draft`. (bb-bash-smx)
@@ -16,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `api_put` gained a `--soft` mode mirroring `api_post`, and `batch_action` now takes optional `--method` / `--body` (defaulting to `POST` and `{}`) plus a fatal arm for an unrecognized flag, which previously fell through into the label position. `pr approve`, `pr decline` and `pr request-changes` send exactly what they sent before — now pinned by a test, since nothing asserted a batch call's outbound method or body until now. (bb-bash-smx)
 
 ### Fixed
-- Workspace/repo auto-detection now accepts remotes on `ssh.bitbucket.org` (for example `git@ssh.bitbucket.org:ws/repo.git`) alongside `bitbucket.org`. Previously they were skipped, and commands failed with "Cannot resolve Bitbucket workspace/repo" unless `BB_BASH_REMOTE` named the remote or the workspace/repo env vars were set. Look-alike hosts and every other subdomain are still skipped. (bb-bash-pz2)
+- Workspace/repo auto-detection now accepts remotes on `ssh.bitbucket.org` (for example `git@ssh.bitbucket.org:ws/repo.git`) alongside `bitbucket.org`. Previously they were skipped, and commands failed with "Cannot resolve Bitbucket workspace/repo" unless `BB_BASH_REMOTE` named the remote or the workspace/repo env vars were set. Look-alike hosts and every other subdomain are still skipped. Because these remotes are now detected, they are used instead of the `BB_BASH_WORKSPACE` / `BB_BASH_REPO` fallback; if you set those to target a different repository from such a checkout, run `bbb` outside the checkout or set `BB_BASH_REMOTE` to a remote for that repository. (bb-bash-pz2)
 
 ## [0.3.2] - 2026-08-25
 
