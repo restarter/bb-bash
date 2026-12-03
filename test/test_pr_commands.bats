@@ -436,6 +436,23 @@ teardown() {
     [ ! -s "$STUB_DIR/.calls" ]
 }
 
+@test "pr update: a whitespace-only --description-file is refused, nothing is sent" {
+    stub_curl '{}'
+    printf '  \n\t\n' > "$STUB_DIR/blank.md"
+    run cmd_pr_update 5 --description-file="$STUB_DIR/blank.md"
+    [ "$status" -ne 0 ]
+    contains "$output" '*is empty*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: a directory as --description-file is refused, nothing is sent" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description-file="$STUB_DIR"
+    [ "$status" -ne 0 ]
+    contains "$output" '*not a regular file*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
 @test "pr update: two description flags are refused" {
     stub_curl '{}'
     run cmd_pr_update 5 --description=x --clear-description
@@ -1126,10 +1143,13 @@ EOF
     stub_curl '{}'
     run cmd_raw --text --output="$STUB_DIR/x" "/f"
     [ "$status" -ne 0 ]
+    contains "$output" '*cannot be combined*'
     run cmd_raw --force "/f"
     [ "$status" -ne 0 ]
+    contains "$output" '*only applies to --output*'
     run cmd_raw --output= "/f"
     [ "$status" -ne 0 ]
+    contains "$output" '*requires a file path*'
     [ ! -s "$STUB_DIR/.calls" ]
 }
 

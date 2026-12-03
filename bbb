@@ -379,6 +379,10 @@ api_get_paged() {
 # A relative path is prefixed with ./ so a name starting with "-" is never
 # parsed as an option by mktemp / link / mv.
 #
+# An interrupt (INT / TERM / HUP) during the download removes the temp file
+# and exits 130; the trap is cleared on every way out of this function, so it
+# never outlives the download. No EXIT trap: that would be global state.
+#
 # Dies on transport failure, an empty status, or HTTP >= 400 (temp file removed).
 api_get_to_file() {
     local endpoint="$1" out="$2" force="${3:-0}"
@@ -386,28 +390,44 @@ api_get_to_file() {
     local url="${BASE_URL}${endpoint}"
     local tmp http_code
     tmp=$(mktemp "${out}.part.XXXXXX") || die "cannot create a temporary file next to: $out"
+    # The trap string is evaluated later, so the path is quoted now.
+    # shellcheck disable=SC2064
+    trap "rm -f $(printf '%q' "$tmp"); exit 130" INT TERM HUP
     if ! http_code=$(curl -s -L -o "$tmp" -w "%{http_code}" -u "${AUTH}" "$url"); then
         rm -f "$tmp"
+        trap - INT TERM HUP
         die "network error contacting Bitbucket (curl failed): $url"
     fi
     if [[ -z "$http_code" ]]; then
         rm -f "$tmp"
+        trap - INT TERM HUP
         die "no HTTP status from GET $endpoint"
     fi
     if [[ "$http_code" -ge 400 ]]; then
         local msg
         msg=$(jq -r '.error.message // .error // empty' "$tmp" 2>/dev/null || true)
         rm -f "$tmp"
+        trap - INT TERM HUP
         die "API error (HTTP $http_code): ${msg:-GET $endpoint}"
     fi
     if [[ "$force" -eq 1 ]]; then
-        [[ ! -d "$out" ]] || { rm -f "$tmp"; die "--output is a directory: $out"; }
-        mv -f "$tmp" "$out" || { rm -f "$tmp"; die "could not write: $out"; }
+        [[ ! -d "$out" ]] || { rm -f "$tmp"; trap - INT TERM HUP; die "--output is a directory: $out"; }
+        mv -f "$tmp" "$out" || { rm -f "$tmp"; trap - INT TERM HUP; die "could not write: $out"; }
     else
-        link "$tmp" "$out" 2>/dev/null \
-            || { rm -f "$tmp"; die "refusing to overwrite $out (it appeared during the download; pass --force)"; }
+        local link_err
+        if ! link_err=$(link "$tmp" "$out" 2>&1); then
+            rm -f "$tmp"
+            trap - INT TERM HUP
+            # link(2) also fails on a filesystem without hard links; only an
+            # existing target is the overwrite case.
+            if [[ -e "$out" || -L "$out" ]]; then
+                die "refusing to overwrite $out (it appeared during the download; pass --force)"
+            fi
+            die "could not publish $out (hard links unsupported on this filesystem? retry with --force)${link_err:+: $link_err}"
+        fi
         rm -f "$tmp"
     fi
+    trap - INT TERM HUP
 }
 
 # api_post [--soft] <endpoint> <data>
@@ -980,8 +1000,12 @@ cmd_pr_update() {
     [[ $desc_src -le 1 ]] \
         || die "pass only one of --description, --description-file, --clear-description"
     if [[ $desc_file_set -eq 1 ]]; then
-        [[ -n "$desc_file" && -f "$desc_file" && -r "$desc_file" ]] \
-            || die "--description-file not found or not readable: $desc_file"
+        [[ -n "$desc_file" && -e "$desc_file" ]] \
+            || die "--description-file not found: $desc_file"
+        [[ -f "$desc_file" ]] \
+            || die "--description-file is not a regular file: $desc_file"
+        [[ -r "$desc_file" ]] \
+            || die "--description-file is not readable: $desc_file"
         desc=$(cat -- "$desc_file")
         desc_set=1
         [[ -n "${desc//[[:space:]]/}" ]] \
@@ -1656,7 +1680,6 @@ cmd_raw() {
         # -L too: a dangling symlink is invisible to -e
         [[ $force -eq 1 || ( ! -e "$output" && ! -L "$output" ) ]] \
             || die "refusing to overwrite $output (pass --force)"
-        case "$output" in /*) ;; *) output="./$output" ;; esac
         api_get_to_file "$RAW_ENDPOINT" "$output" "$force"
         local bytes
         bytes=$(wc -c < "$output" | tr -d ' ')
