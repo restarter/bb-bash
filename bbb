@@ -221,6 +221,26 @@ require_pipeline_scan() {
     PIPELINE_SCAN="$n"
 }
 
+# normalize_raw_endpoint <endpoint> — validate a raw-command endpoint and publish
+# it, repository-relative and slash-led, in RAW_ENDPOINT.
+#
+# MUST be called as a plain statement, never inside $( ): die() in a command
+# substitution kills only the subshell (see require_pipeline_scan).
+#
+# BASE_URL already ends at /repositories/{ws}/{repo}, so "pipelines/5" without
+# the slash became ".../{repo}pipelines/5" and Bitbucket answered a 404 that
+# reads like a permission problem. A full URL is refused rather than trimmed:
+# the credentials go to BASE_URL only, never to a host taken from an argument.
+normalize_raw_endpoint() {
+    local ep="$1"
+    case "$ep" in
+        http://*|https://*|//*)
+            die "raw endpoints are repository-relative (e.g. /pullrequests/5), not full URLs: $ep" ;;
+    esac
+    [[ "$ep" == /* ]] || ep="/$ep"
+    RAW_ENDPOINT="$ep"
+}
+
 # api_get [--soft] <endpoint>
 # Default: dies on HTTP >=400.
 # --soft: prints body to stdout, returns 1 on HTTP >=400.
@@ -1513,26 +1533,27 @@ cmd_raw() {
     # would otherwise silently take the jq path and produce the empty stdout
     # that --text exists to fix.
     [[ $# -eq 0 ]] || die "Unexpected argument: $1 (--text must come before the endpoint)"
+    normalize_raw_endpoint "$endpoint"
     if [[ $text -eq 1 ]]; then
         # Plain-text passthrough. Some endpoints (pipeline step logs, diffs)
         # return text; forcing them through jq yields a parse error and, under
         # pipefail, an empty stdout.
-        api_get "$endpoint"
+        api_get "$RAW_ENDPOINT"
     else
-        api_get "$endpoint" | jq '.'
+        api_get "$RAW_ENDPOINT" | jq '.'
     fi
 }
 
 cmd_raw_post() {
-    local endpoint="$1"
+    normalize_raw_endpoint "$1"
     local data="$2"
-    api_post "$endpoint" "$data" | jq '.'
+    api_post "$RAW_ENDPOINT" "$data" | jq '.'
 }
 
 cmd_raw_put() {
-    local endpoint="$1"
+    normalize_raw_endpoint "$1"
     local data="$2"
-    api_put "$endpoint" "$data" | jq '.'
+    api_put "$RAW_ENDPOINT" "$data" | jq '.'
 }
 
 # raw-delete <endpoint>
@@ -1545,15 +1566,15 @@ cmd_raw_put() {
 # script running under `set -e` — or an agent checking the exit status instead
 # of parsing stdout — has to be able to see the failure.
 cmd_raw_delete() {
-    local endpoint="$1"
+    normalize_raw_endpoint "$1"
     local status
-    status=$(api_delete "$endpoint")
+    status=$(api_delete "$RAW_ENDPOINT")
     # An empty status means curl produced no code. See api_get, where the same
     # trap is spelled out: [[ "" -ge 400 ]] is FALSE and would sail straight
     # through the check below.
-    [[ -n "$status" ]] || die "no HTTP status from DELETE $endpoint"
+    [[ -n "$status" ]] || die "no HTTP status from DELETE $RAW_ENDPOINT"
     if [[ "$status" -ge 400 ]]; then
-        die "API error (HTTP $status): DELETE $endpoint"
+        die "API error (HTTP $status): DELETE $RAW_ENDPOINT"
     fi
     echo "Deleted (HTTP ${status})"
 }

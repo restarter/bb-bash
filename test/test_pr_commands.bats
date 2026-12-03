@@ -919,6 +919,43 @@ EOF
     contains "$output" '*no HTTP status*'
 }
 
+@test "raw: adds the missing leading slash to the endpoint" {
+    stub_curl '{"a":1}'
+    run cmd_raw "pipelines/5"
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*/repositories/testws/testrepo/pipelines/5*'
+    not_contains "$(last_curl_call)" '*testrepopipelines*'
+}
+
+@test "raw: rejects a full URL instead of sending credentials to it" {
+    stub_curl '{}'
+    run cmd_raw "https://example.com/x"
+    [ "$status" -ne 0 ]
+    contains "$output" '*repository-relative*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "raw-post, raw-put, raw-delete: add the missing leading slash" {
+    stub_curl '{"id":1}'
+    run cmd_raw_post "pullrequests/5/comments" '{"content":{"raw":"x"}}'
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*/testrepo/pullrequests/5/comments*'
+    run cmd_raw_put "pullrequests/5" '{"title":"t"}'
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*/testrepo/pullrequests/5*'
+    stub_curl_code 204
+    run cmd_raw_delete "pullrequests/5/comments/9"
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*/testrepo/pullrequests/5/comments/9*'
+}
+
+@test "raw-delete: rejects a full URL" {
+    stub_curl_code 204
+    run cmd_raw_delete "//evil.example/x"
+    [ "$status" -ne 0 ]
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
 @test "pipeline log: URL-encodes braced UUIDs in path segments" {
     stub_curl_seq \
         200 '{"uuid":"{p-1}","build_number":7}' \

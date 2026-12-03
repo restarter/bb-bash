@@ -303,7 +303,7 @@ bbb pr show 2      # now reports "-> main"
 
 **Synopsis:** `bbb raw [--text] <endpoint>`
 
-**Description:** Direct API access for endpoints not wrapped. Endpoint is relative to `/repositories/{ws}/{repo}`. Output is raw JSON (pretty-printed via `jq`). Pass `--text` — before the endpoint — for endpoints that return plain text rather than JSON, such as pipeline step logs, where `jq` would fail to parse and, under `pipefail`, leave stdout empty.
+**Description:** Direct API access for endpoints not wrapped. Endpoint is relative to `/repositories/{ws}/{repo}`. A missing leading `/` is added (`pipelines/5` and `/pipelines/5` are the same request). A full URL (`https://...`) is refused: credentials are only ever sent to the resolved repository. Applies to `raw`, `raw-post`, `raw-put` and `raw-delete`. Output is raw JSON (pretty-printed via `jq`). Pass `--text` — before the endpoint — for endpoints that return plain text rather than JSON, such as pipeline step logs, where `jq` would fail to parse and, under `pipefail`, leave stdout empty.
 
 **`raw-delete` exits non-zero on failure**, unlike `pr delete-comment`, which prints `Failed to delete comment N (HTTP 404)` and exits `0`. The difference is deliberate: `pr delete-comment` has the domain context for a readable message, whereas this is the low-level escape hatch — a script running under `set -e`, or an agent checking the exit status rather than parsing stdout, has to be able to see the failure. It prints `Deleted (HTTP 204)` on success, since DELETE returns a status and no body.
 
