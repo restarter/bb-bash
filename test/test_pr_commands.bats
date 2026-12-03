@@ -453,6 +453,16 @@ teardown() {
     [ ! -s "$STUB_DIR/.calls" ]
 }
 
+@test "pr update: a --description-file named - is read as a file, not stdin" {
+    stub_curl '{"id":5,"links":{"html":{"href":"u"}}}'
+    cd "$STUB_DIR"
+    printf 'from the file\n' > ./-
+    run cmd_pr_update 5 --description-file=- <<<'from stdin'
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*"description":"from the file"*'
+    not_contains "$(last_curl_call)" '*from stdin*'
+}
+
 @test "pr update: two description flags are refused" {
     stub_curl '{}'
     run cmd_pr_update 5 --description=x --clear-description

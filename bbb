@@ -1006,7 +1006,9 @@ cmd_pr_update() {
             || die "--description-file is not a regular file: $desc_file"
         [[ -r "$desc_file" ]] \
             || die "--description-file is not readable: $desc_file"
-        desc=$(cat -- "$desc_file")
+        # A redirection, not `cat -- <path>`: cat reads stdin for an operand "-"
+        # even after --, so a file literally named "-" would send unrelated input.
+        desc=$(cat < "$desc_file") || die "cannot read --description-file: $desc_file"
         desc_set=1
         [[ -n "${desc//[[:space:]]/}" ]] \
             || die "--description-file is empty: $desc_file (use --clear-description to clear the description)"
