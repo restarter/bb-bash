@@ -276,9 +276,11 @@ If the shared page safety limit is reached while more data remains, the command 
 
 ## pr update
 
-**Synopsis:** `bbb pr update <id> [--title=<t>] [--description=<d>] [--reviewers=u1,u2] [--destination=<branch>]`
+**Synopsis:** `bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]`
 
 **Description:** Update PR metadata via PUT.
+
+`--description-file=<path>` reads the description from a file and fails when the file is missing or empty - prefer it over `--description="$(cat file)"`, which turns a missing file into an empty string. An empty or whitespace-only `--description=` is refused; clear the description with `--clear-description`. **Breaking (since this release):** `--description=` with an empty value used to clear the description.
 
 **Required scopes:** `write:pullrequest:bitbucket`
 

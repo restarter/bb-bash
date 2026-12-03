@@ -381,12 +381,66 @@ teardown() {
     not_contains "$(last_curl_call)" '*"description"*'
 }
 
-@test "pr update: --description=\"\" sends empty description (clearing)" {
+@test "pr update: --clear-description sends an empty description" {
     # Regression guard for the silent-drop bug fixed in this branch.
     stub_curl '{"id":5,"links":{"html":{"href":"http://x"}}}' 200
-    run cmd_pr_update 5 --description=
+    run cmd_pr_update 5 --clear-description
     [ "$status" -eq 0 ]
     contains "$(last_curl_call)" '*"description":""*'
+}
+
+@test "pr update: empty --description= is refused, nothing is sent" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description=
+    [ "$status" -ne 0 ]
+    contains "$output" '*--clear-description*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: whitespace-only --description is refused" {
+    stub_curl '{}'
+    run cmd_pr_update 5 "--description=   "
+    [ "$status" -ne 0 ]
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: --description-file sends the file content" {
+    printf 'line one\nline $two `x`\n' > "$STUB_DIR/d.md"
+    stub_curl '{"id":5,"links":{"html":{"href":"u"}}}'
+    run cmd_pr_update 5 --description-file="$STUB_DIR/d.md"
+    [ "$status" -eq 0 ]
+    # `contains` is a case glob: `\\n` matches jq's literal backslash-n; a bare `\n` would match only "n"
+    contains "$(last_curl_call)" '*line one\\nline $two `x`*'
+}
+
+@test "pr update: --description-file missing or empty is refused, nothing is sent" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description-file="$STUB_DIR/nope.md"
+    [ "$status" -ne 0 ]
+    contains "$output" '*not found*'
+    : > "$STUB_DIR/empty.md"
+    run cmd_pr_update 5 --description-file="$STUB_DIR/empty.md"
+    [ "$status" -ne 0 ]
+    contains "$output" '*is empty*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: an empty --description-file= is refused, alone or with --title" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description-file=
+    [ "$status" -ne 0 ]
+    contains "$output" '*not found*'
+    run cmd_pr_update 5 --description-file= --title=x
+    [ "$status" -ne 0 ]
+    contains "$output" '*not found*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: two description flags are refused" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description=x --clear-description
+    [ "$status" -ne 0 ]
+    contains "$output" '*only one of*'
 }
 
 @test "pr update: reviewers payload uses username objects" {

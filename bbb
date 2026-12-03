@@ -12,7 +12,7 @@
 #   bbb pr list [--state=<s>] [--author=<u>]   - List PRs (default: open)
 #   bbb pr create <target> <title> [desc] [--draft]
 #                                                 - Create PR from current branch; --draft opens it as a draft
-#   bbb pr update <id> [--title=...] [--description=...] [--reviewers=u1,u2] [--destination=<branch>]
+#   bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]
 #                                                 - Update PR metadata; --destination retargets the PR
 #   bbb pr show <id>                           - PR details + changed files
 #   bbb pr open <id>                           - Open PR in default browser
@@ -916,7 +916,8 @@ cmd_pr_create() {
         | jq -r '"PR #\(.id) created: \(.links.html.href)"'
 }
 
-# pr update <id> [--title=...] [--description=...] [--reviewers=user1,user2] [--destination=<branch>]
+# pr update <id> [--title=...] [--description=... | --description-file=<path> | --clear-description]
+#           [--reviewers=user1,user2] [--destination=<branch>]
 # Reviewers list is FULL replacement (Bitbucket API has no PATCH semantics).
 # Reviewers passed as Bitbucket usernames; the API has been deprecating
 # username as a stable identifier — tracked in bb-api-oja for UUID migration.
@@ -924,31 +925,52 @@ cmd_pr_create() {
 # --destination retargets the PR. Stacked PRs need this: once the base PR
 # merges, its child still points at a branch that no longer receives commits.
 cmd_pr_update() {
-    require_args 1 $# "Usage: bbb pr update <id> [--title=<t>] [--description=<d>] [--reviewers=u1,u2] [--destination=<branch>]"
+    require_args 1 $# "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]"
     local pr_id="$1"
     require_numeric "PR id" "$pr_id"
     shift
     local title="" desc="" reviewers="" dest=""
     local title_set=0 desc_set=0 reviewers_set=0 dest_set=0
+    local desc_file="" desc_file_set=0 desc_clear=0 desc_src=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --title=*)        title="${1#--title=}"; title_set=1 ;;
-            --description=*)  desc="${1#--description=}"; desc_set=1 ;;
+            --description=*)       desc="${1#--description=}"; desc_set=1; desc_src=$((desc_src + 1)) ;;
+            --description-file=*)  desc_file="${1#--description-file=}"; desc_file_set=1; desc_src=$((desc_src + 1)) ;;
+            --clear-description)   desc_clear=1; desc_src=$((desc_src + 1)) ;;
             --reviewers=*)    reviewers="${1#--reviewers=}"; reviewers_set=1 ;;
             --destination=*)  dest="${1#--destination=}"; dest_set=1 ;;
             *)                die "Unknown flag: $1" ;;
         esac
         shift
     done
+    [[ $desc_src -le 1 ]] \
+        || die "pass only one of --description, --description-file, --clear-description"
+    if [[ $desc_file_set -eq 1 ]]; then
+        [[ -n "$desc_file" && -f "$desc_file" && -r "$desc_file" ]] \
+            || die "--description-file not found or not readable: $desc_file"
+        desc=$(cat -- "$desc_file")
+        desc_set=1
+        [[ -n "${desc//[[:space:]]/}" ]] \
+            || die "--description-file is empty: $desc_file (use --clear-description to clear the description)"
+    elif [[ $desc_set -eq 1 ]]; then
+        # An empty --description= is how `--description="$(cat missing.md)"`
+        # arrives: cat's failure dies inside the caller's $( ) and bbb only sees
+        # "". Sending it would wipe the PR description with no warning.
+        [[ -n "${desc//[[:space:]]/}" ]] \
+            || die "empty --description (use --clear-description to clear it on purpose)"
+    elif [[ $desc_clear -eq 1 ]]; then
+        desc=""
+        desc_set=1
+    fi
     [[ $title_set -eq 1 || $desc_set -eq 1 || $reviewers_set -eq 1 || $dest_set -eq 1 ]] \
-        || die "Nothing to update (pass --title, --description, --reviewers, or --destination)"
+        || die "Nothing to update (pass --title, --description, --description-file, --clear-description, --reviewers, or --destination)"
     # An empty --destination= is a caller mistake, not a "clear the field" request:
     # a PR always has a destination, so there is nothing to clear it to.
     [[ $dest_set -eq 0 || -n "$dest" ]] || die "--destination requires a branch name"
 
-    # Send the field if the flag was passed, even when the value is empty
-    # (clearing description, for example). Previously empty values were
-    # silently dropped, producing a no-op PUT that pretended to succeed.
+    # Send the field if a description flag was given; an empty value reaches
+    # here only through --clear-description.
     local payload="{}"
     [[ $title_set -eq 1 ]]    && payload=$(echo "$payload" | jq -c --arg t "$title" '. + {title: $t}')
     [[ $desc_set -eq 1 ]]     && payload=$(echo "$payload" | jq -c --arg d "$desc" '. + {description: $d}')
@@ -1826,7 +1848,7 @@ command_help() {
     case "$key" in
         "pr list") echo "Usage: bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>]" ;;
         "pr create") echo 'Usage: bbb pr create <target_branch> "title" [description] [--draft]' ;;
-        "pr update") echo "Usage: bbb pr update <id> [--title=<t>] [--description=<d>] [--reviewers=u1,u2] [--destination=<branch>]" ;;
+        "pr update") echo "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]" ;;
         "pr show") echo "Usage: bbb pr show <id>" ;;
         "pr open") echo "Usage: bbb pr open <id>" ;;
         "pr diff") echo "Usage: bbb pr diff <id> [--stat]" ;;
@@ -1865,7 +1887,7 @@ usage() {
     echo "Usage:"
     echo "  bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>]   List PRs"
     echo "  bbb pr create <target> <title> [desc] [--draft]  Create PR from current branch (--draft: as a draft)"
-    echo "  bbb pr update <id> [--title=<t>] [--description=<d>] [--reviewers=u1,u2] [--destination=<branch>]"
+    echo "  bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]"
     echo "                                               Update PR metadata (--destination retargets)"
     echo "  bbb pr show <id>                             PR details + changed files"
     echo "  bbb pr open <id>                             Open PR in default browser"
