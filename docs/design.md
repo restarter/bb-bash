@@ -32,17 +32,22 @@ Each step short-circuits as soon as it produces a parseable URL.
 
 Two formats supported:
 
-- SSH: `git@bitbucket.org:workspace/repo.git` or `git@ssh.bitbucket.org:workspace/repo.git` (also as `ssh://git@<host>/workspace/repo.git`, without a port)
-- HTTPS: `https://[user@]bitbucket.org/workspace/repo.git`
+- SSH: `git@bitbucket.org:workspace/repo.git` or `git@ssh.bitbucket.org:workspace/repo.git` (also as `ssh://git@<host>[:PORT]/workspace/repo.git`)
+- HTTPS: `https://[user@]bitbucket.org[:PORT]/workspace/repo.git`
 
 Normalization order (per source URL):
 
 1. Strip trailing `/`
 2. Strip `.git` suffix
 3. Strip trailing `/` again (catches `.git/`)
-4. Drop everything up to and including `bitbucket.org[:/]`
+4. Drop everything up to and including `bitbucket.org[:/]`; for a scheme URL (`ssh://`, `https://`) with a numeric `:PORT`, drop everything up to and including `bitbucket.org:PORT/`
 5. `WORKSPACE` = first path segment; `REPO` = second path segment (additional path segments dropped)
 6. Validate both against `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`
+
+Ports:
+
+- Accepted, port stripped: `ssh://git@bitbucket.org:22/ws/repo.git`, `https://user@bitbucket.org:443/ws/repo.git`
+- scp form has no port: `git@bitbucket.org:12345/repo.git` is workspace `12345`; `git@bitbucket.org:22/ws/repo.git` is refused with a hint to use `ssh://`
 
 ## Host-match safety
 

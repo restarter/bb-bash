@@ -141,6 +141,51 @@ teardown() {
     done
 }
 
+@test "resolve_workspace_repo: ssh:// URL with a port, both hosts" {
+    stub_git "origin=ssh://git@bitbucket.org:22/myws/myrepo.git"
+    unset WORKSPACE REPO BB_BASH_WORKSPACE BB_BASH_REPO BB_BASH_REMOTE
+    resolve_workspace_repo
+    [ "$WORKSPACE" = "myws" ]
+    [ "$REPO" = "myrepo" ]
+    stub_git "origin=ssh://git@ssh.bitbucket.org:443/myws/myrepo.git"
+    unset WORKSPACE REPO BB_BASH_WORKSPACE BB_BASH_REPO BB_BASH_REMOTE
+    resolve_workspace_repo
+    [ "$WORKSPACE" = "myws" ]
+    [ "$REPO" = "myrepo" ]
+}
+
+@test "resolve_workspace_repo: https URL with a port and user" {
+    stub_git "origin=https://me@bitbucket.org:443/myws/myrepo.git"
+    unset WORKSPACE REPO BB_BASH_WORKSPACE BB_BASH_REPO BB_BASH_REMOTE
+    resolve_workspace_repo
+    [ "$WORKSPACE" = "myws" ]
+    [ "$REPO" = "myrepo" ]
+}
+
+@test "resolve_workspace_repo: scp form keeps a numeric workspace" {
+    stub_git "origin=git@bitbucket.org:12345/myrepo.git"
+    unset WORKSPACE REPO BB_BASH_WORKSPACE BB_BASH_REPO BB_BASH_REMOTE
+    resolve_workspace_repo
+    [ "$WORKSPACE" = "12345" ]
+    [ "$REPO" = "myrepo" ]
+}
+
+@test "resolve_workspace_repo: scp form with a port-like prefix is refused" {
+    stub_git "origin=git@bitbucket.org:22/myws/myrepo.git"
+    unset WORKSPACE REPO BB_BASH_WORKSPACE BB_BASH_REPO BB_BASH_REMOTE
+    run resolve_workspace_repo
+    [ "$status" -ne 0 ]
+    contains "$output" '*ssh://*'
+}
+
+@test "resolve_workspace_repo: ssh:// without a port is unchanged" {
+    stub_git "origin=ssh://git@bitbucket.org/myws/myrepo.git"
+    unset WORKSPACE REPO BB_BASH_WORKSPACE BB_BASH_REPO BB_BASH_REMOTE
+    resolve_workspace_repo
+    [ "$WORKSPACE" = "myws" ]
+    [ "$REPO" = "myrepo" ]
+}
+
 @test "api_post --soft: returns body on 4xx with non-zero exit" {
     stub_curl '{"error":{"message":"not found"}}' 404
     run api_post --soft "/some/endpoint" '{}'

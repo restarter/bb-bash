@@ -86,8 +86,24 @@ resolve_workspace_repo() {
         local stripped="${url%/}"
         stripped="${stripped%.git}"
         stripped="${stripped%/}"
-        # Drop everything up to and including bitbucket.org[:/]
-        stripped="${stripped#*bitbucket.org[:/]}"
+        # Drop everything up to and including bitbucket.org[:/] (or, for a
+        # scheme URL with a port, bitbucket.org:PORT/).
+        # A port exists only in scheme URLs (ssh://host:22/..., https://host:443/...).
+        # In scp form (git@host:path) everything after ':' is the path, so a
+        # leading number there is a workspace, which is a legal slug.
+        local port_re='://([^/@]*@)?(ssh\.)?bitbucket\.org:[0-9]+/'
+        if [[ "$stripped" =~ $port_re ]]; then
+            stripped="${stripped#*bitbucket.org:}"   # "22/ws/repo"
+            stripped="${stripped#*/}"                 # "ws/repo"
+        else
+            stripped="${stripped#*bitbucket.org[:/]}"
+            # scp form with a numeric first segment AND two more segments is a
+            # port written where git's scp syntax has none (git@host:22/ws/repo).
+            local scp_port_re='^[0-9]+/[^/]+/[^/]+'
+            if [[ "$url" != *://* && "$stripped" =~ $scp_port_re ]]; then
+                die "remote URL puts a port in scp syntax, which has none: $url (use ssh://git@host:PORT/ws/repo.git)"
+            fi
+        fi
         WORKSPACE="${stripped%%/*}"
         local rest="${stripped#*/}"
         REPO="${rest%%/*}"  # drop any trailing path segments
