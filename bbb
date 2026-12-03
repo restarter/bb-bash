@@ -9,7 +9,8 @@
 # documented in README.md / scripts/install.sh.
 #
 # Usage (see usage() for the live list; this header summarizes):
-#   bbb pr list [--state=<s>] [--author=<u>]   - List PRs (default: open)
+#   bbb pr list [--state=<s>] [--author=<u>] [--branch=<b>]
+#                                                 - List PRs (default: open; --branch filters by source branch)
 #   bbb pr create <target> <title> [desc] [--draft]
 #                                                 - Create PR from current branch; --draft opens it as a draft
 #   bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]
@@ -791,12 +792,12 @@ _agent_status_line_marked() {
 }
 
 # --- Commands ---
-# pr list [--state=open|merged|declined|superseded|all] [--author=<user>]
+# pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]
 # Default --state=open preserves prior behavior.
 # Note: --reviewer is not yet supported because Bitbucket BBQL doesn't
 # allow filtering on `reviewers.username`. Tracked in bb-api-oja.
 cmd_pr_list() {
-    local state="OPEN" author=""
+    local state_q="state=OPEN" state_given=0 author="" branch="" branch_set=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --state=*)
@@ -806,10 +807,16 @@ cmd_pr_list() {
                 raw_lower=$(echo "$raw" | tr '[:upper:]' '[:lower:]')
                 raw_upper=$(echo "$raw" | tr '[:lower:]' '[:upper:]')
                 case "$raw_lower" in
-                    open|merged|declined|superseded)  state="$raw_upper" ;;
-                    all)                              state="" ;;
-                    *)                                die "Unknown --state value: $raw (open|merged|declined|superseded|all)" ;;
+                    open|merged|declined|superseded)  state_q="state=${raw_upper}" ;;
+                    # Bitbucket defaults to OPEN when no state is sent, so "all"
+                    # must name every state; the parameter may repeat.
+                    all)  state_q="state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED" ;;
+                    *)    die "Unknown --state value: $raw (open|merged|declined|superseded|all)" ;;
                 esac
+                state_given=1
+                ;;
+            --branch=*)
+                branch="${1#--branch=}"; branch_set=1
                 ;;
             --author=*)
                 author="${1#--author=}"
@@ -824,8 +831,9 @@ cmd_pr_list() {
         shift
     done
 
-    local query="pagelen=50"
-    [[ -n "$state" ]] && query="${query}&state=${state}"
+    [[ $branch_set -eq 0 || -n "$branch" ]] || die "--branch requires a branch name"
+
+    local query="pagelen=50&${state_q}"
 
     # Build BBQL filter; join with " AND " via explicit loop (IFS join uses
     # only first character of IFS, so the IFS=' AND ' trick silently joins
@@ -835,6 +843,11 @@ cmd_pr_list() {
         local quoted
         quoted=$(jq -Rrn --arg v "$author" '"author.username=" + ($v | tojson)')
         filters+=("$quoted")
+    fi
+    if [[ -n "$branch" ]]; then
+        local bquoted
+        bquoted=$(jq -Rrn --arg v "$branch" '"source.branch.name=" + ($v | tojson)')
+        filters+=("$bquoted")
     fi
     if [[ ${#filters[@]} -gt 0 ]]; then
         local q="${filters[0]}"
@@ -847,6 +860,10 @@ cmd_pr_list() {
         local q_encoded
         q_encoded=$(urlencode "$q")
         query="${query}&q=${q_encoded}"
+    fi
+
+    if [[ -n "$branch" && $state_given -eq 0 ]]; then
+        echo "Note: only OPEN pull requests are shown; pass --state=all for every state" >&2
     fi
 
     api_get_paged "/pullrequests?${query}" | jq -r '
@@ -1846,7 +1863,7 @@ EOF
 command_help() {
     local key="$*"
     case "$key" in
-        "pr list") echo "Usage: bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>]" ;;
+        "pr list") echo "Usage: bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]" ;;
         "pr create") echo 'Usage: bbb pr create <target_branch> "title" [description] [--draft]' ;;
         "pr update") echo "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]" ;;
         "pr show") echo "Usage: bbb pr show <id>" ;;
@@ -1885,7 +1902,7 @@ usage() {
     echo "bb-bash - Bitbucket API wrapper for ${WORKSPACE:-<workspace>}/${REPO:-<repo>}"
     echo ""
     echo "Usage:"
-    echo "  bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>]   List PRs"
+    echo "  bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]   List PRs"
     echo "  bbb pr create <target> <title> [desc] [--draft]  Create PR from current branch (--draft: as a draft)"
     echo "  bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]"
     echo "                                               Update PR metadata (--destination retargets)"

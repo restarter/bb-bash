@@ -512,11 +512,42 @@ teardown() {
     contains "$(last_curl_call)" '*state=OPEN*'
 }
 
-@test "pr list: --state=all omits state filter from query" {
-    stub_curl '{"values":[]}' 200
+@test "pr list: --state=all sends every state as a repeated parameter" {
+    stub_curl '{"values":[]}'
     run cmd_pr_list --state=all
     [ "$status" -eq 0 ]
-    not_contains "$(last_curl_call)" '*state=*'
+    contains "$(last_curl_call)" '*state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED*'
+}
+
+@test "pr list: a single --state sends exactly one state" {
+    stub_curl '{"values":[]}'
+    run cmd_pr_list --state=merged
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*state=MERGED*'
+    not_contains "$(last_curl_call)" '*state=OPEN*'
+}
+
+@test "pr list: --branch filters by source branch (URL-encoded BBQL) and notes the OPEN default" {
+    stub_curl '{"values":[]}'
+    run cmd_pr_list --branch=feature/x
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*q=source.branch.name%3D%22feature%2Fx%22*'
+    contains "$output" '*--state=all*'
+}
+
+@test "pr list: --branch with --author ANDs both filters, no note with an explicit state" {
+    stub_curl '{"values":[]}'
+    run cmd_pr_list --branch=b --author=alice --state=all
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*author.username*AND*source.branch.name*'
+    not_contains "$output" '*Note:*'
+}
+
+@test "pr list: empty --branch= is refused" {
+    stub_curl '{"values":[]}'
+    run cmd_pr_list --branch=
+    [ "$status" -ne 0 ]
+    [ ! -s "$STUB_DIR/.calls" ]
 }
 
 @test "pr list: --reviewer rejected with helpful message" {

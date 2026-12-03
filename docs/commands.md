@@ -8,18 +8,21 @@ All commands die with non-zero exit on API error (unless noted). Output is plain
 
 ## pr list
 
-**Synopsis:** `bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>]`
+**Synopsis:** `bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]`
 
 **Description:** List PRs in the resolved repo. Defaults to open PRs. Follows Bitbucket pagination until every matching PR is available (subject to the shared page safety limit).
 
 **Required scopes:** `read:pullrequest:bitbucket`
 
 **Flags:**
-- `--state=<state>` — `open` (default), `merged`, `declined`, `superseded`, `all`
+- `--state=<state>` — `open` (default), `merged`, `declined`, `superseded`, `all`; `all` sends every state (open, merged, declined, superseded)
 - `--author=<user>` — Bitbucket username
+- `--branch=<name>` — PRs whose source branch is `<name>`; combine with `--state=all` to see every PR of a branch (with no explicit `--state`, only OPEN is shown, and a note on stderr says so)
 - `--reviewer=<user>` — **not yet supported** (BBQL limitation, see Known Limitations in CHANGELOG)
 
 **Example:** `bbb pr list --state=merged --author=alice`
+
+**Example:** `bbb pr list --branch=feature/login --state=all`
 
 ---
 
