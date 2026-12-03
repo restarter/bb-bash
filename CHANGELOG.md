@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `bbb raw --output=<file> [--force]` writes the response bytes to a file, so binary downloads (Bitbucket Downloads) are saved intact instead of being corrupted by `--text`. The file appears only when the request succeeds, and an existing file is refused unless `--force` is given (bb-bash-9cb).
+- `bbb pr list --branch=<name>` lists the pull requests of one source branch; with no explicit `--state` only OPEN is shown and a note on stderr says so (bb-bash-9cb).
+- `bbb pr update --description-file=<path>` and `--clear-description` (bb-bash-9cb).
+
+### Changed
+- **Breaking:** `bbb pr update --description=` with an empty or whitespace-only value is refused instead of clearing the description; use `--clear-description`. A missing file in `--description="$(cat file)"` no longer wipes the description silently. A description flag may be given only once: `--description`, `--description-file` and `--clear-description` are mutually exclusive and none may repeat (bb-bash-9cb).
+- `raw`, `raw-post`, `raw-put` and `raw-delete` add a missing leading `/` to the endpoint and refuse full URLs (`http://`, `https://`, `//`) (bb-bash-9cb).
+
+### Fixed
+- `bbb pr list --state=all` returned only OPEN pull requests; it now sends every state (bb-bash-bdr, bb-bash-9cb).
+- Remotes with an explicit port (`ssh://git@bitbucket.org:22/ws/repo.git`, `https://...:443/...`) resolved to the wrong workspace/repo; scp-form remotes with a port-like prefix (`git@bitbucket.org:22/ws/repo.git`) are refused with a hint to use `ssh://` (bb-bash-9cb).
+- README, docs/design.md, docs/commands.md and .env.example said `BB_BASH_WORKSPACE` / `BB_BASH_REPO` override the git remote; they are a fallback (bb-bash-9cb).
+
 ## [0.3.3] - 2026-11-30
 
 ### Added
