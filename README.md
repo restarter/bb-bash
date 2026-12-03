@@ -37,7 +37,7 @@ BB_BASH_EMAIL="you@example.com"
 BB_BASH_TOKEN="<api-token>"
 ```
 
-Workspace/repo are [auto-detected](#how-auto-detect-works) from `git remote`. Override with `BB_BASH_WORKSPACE` + `BB_BASH_REPO` (outside a git repo) or `BB_BASH_REMOTE=<name>` to pick a specific remote.
+Workspace/repo are [auto-detected](#how-auto-detect-works) from `git remote`. Outside a git repo (or in one without a Bitbucket remote) set `BB_BASH_WORKSPACE` + `BB_BASH_REPO`; they do not override a detected remote. `BB_BASH_REMOTE=<name>` picks a specific remote.
 
 ## For AI agents
 
@@ -155,7 +155,7 @@ Line numbers are real file line numbers, not diff line numbers.
 `bbb` resolves workspace/repo per invocation. See [docs/design.md](docs/design.md) for the authoritative precedence chain. tl;dr:
 
 - Inside a git repo with a `bitbucket.org` or `ssh.bitbucket.org` remote → workspace/repo derived from `origin` (or first matching remote).
-- Outside a git repo, or for one-off overrides → set env vars:
+- Outside a git repo, or in a repo with no Bitbucket remote → set env vars (they are a fallback; a detected remote wins):
 
   ```bash
   BB_BASH_WORKSPACE=mycompany BB_BASH_REPO=myproject bbb pr list

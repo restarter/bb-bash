@@ -28,6 +28,8 @@ When `resolve_workspace_repo` runs at script start, it resolves `WORKSPACE` and 
 
 Each step short-circuits as soon as it produces a parseable URL.
 
+The env vars are a fallback, not an override: inside a checkout with a `bitbucket.org` or `ssh.bitbucket.org` remote they are ignored, for read and write commands alike. To target another repository from inside such a checkout, set `BB_BASH_REMOTE` or run outside it.
+
 ## URL parsing
 
 Two formats supported:
@@ -63,7 +65,7 @@ The check `[[ "$url" =~ (^|@|/)(ssh\.)?bitbucket\.org[:/] ]]` uses anchored rege
 |---|---|---|
 | `.env` next to the real script (symlinks resolved via `resolve_script_dir`) | email/token (rarely changes) | Loaded first if file exists |
 | Shell env vars | Override for one-off invocations | Overrides `.env` |
-| `git remote` URLs (via `resolve_workspace_repo`) | Workspace/repo per cwd | Last resort, only if no env override |
+| `git remote` URLs (via `resolve_workspace_repo`) | Workspace/repo per cwd | Used whenever a Bitbucket remote is found (`BB_BASH_REMOTE` picks which); `BB_BASH_WORKSPACE` / `BB_BASH_REPO` are read only when none is |
 
 ## `--soft` mode
 

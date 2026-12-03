@@ -34,10 +34,10 @@ bd close <id>         # Complete work
 4. **PUSH TO REMOTE** - This is MANDATORY:
    ```bash
    git pull --rebase
-   bd dolt push
    git push
    git status  # MUST show "up to date with origin"
    ```
+   Beads stays local on purpose (owner decision 2026-11-30): the Dolt remote bd would derive is the public GitHub repository, so never run `bd dolt push` and never add a Dolt remote unless the owner asks.
 5. **Clean up** - Clear stashes, prune remote branches
 6. **Verify** - All changes committed AND pushed
 7. **Hand off** - Provide context for next session

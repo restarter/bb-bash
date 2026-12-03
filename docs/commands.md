@@ -414,7 +414,7 @@ bbb install-agent --rule --skill --global        # backward-compatible granular 
 ## Environment overrides
 
 - `BB_BASH_REMOTE=<name>` — force a specific git remote for workspace/repo resolution
-- `BB_BASH_WORKSPACE=<ws>` + `BB_BASH_REPO=<repo>` — bypass git remote auto-detect entirely
+- `BB_BASH_WORKSPACE=<ws>` + `BB_BASH_REPO=<repo>` — used only when no Bitbucket remote is found (e.g. outside a git repo); does not override a detected remote
 - `BB_BASH_BATCH_DELAY=<seconds>` — delay between batch API calls (default `0.3`; set `0` in tests)
 - `BB_BASH_PIPELINE_SCAN=<n>` — how many recent pipelines `pr checks` / `pr logs` / `pipeline log` scan for a match (default `20`, max `100` — Bitbucket's `pagelen` cap; a larger value is rejected rather than silently truncated)
 - `BB_BASH_MAX_PAGES=<n>` — maximum pages followed by complete collection readers (default `100`, max `1000`). If more pages remain, fetched values are rendered and an explicit truncation warning is printed.
