@@ -956,6 +956,107 @@ EOF
     [ ! -s "$STUB_DIR/.calls" ]
 }
 
+@test "raw --output: writes binary bytes unchanged, NUL included" {
+    local fixture="$STUB_DIR/fixture.bin" out="$STUB_DIR/out.bin"
+    printf 'A\000B\377\000C' > "$fixture"
+    stub_curl_to_file "$fixture" 200
+    run cmd_raw --output="$out" "/downloads/file.bin"
+    [ "$status" -eq 0 ]
+    cmp "$fixture" "$out"
+    contains "$output" '*Saved 6 bytes*'
+    contains "$(last_curl_call)" '*-L*'
+    not_contains "$(last_curl_call)" '*--location-trusted*'
+    contains "$(last_curl_call)" '*/testrepo/downloads/file.bin*'
+}
+
+@test "raw --output: HTTP error dies and leaves no file behind" {
+    local fixture="$STUB_DIR/err.json" out="$STUB_DIR/out.bin"
+    printf '{"error":{"message":"not found"}}' > "$fixture"
+    stub_curl_to_file "$fixture" 404
+    run cmd_raw --output="$out" "/downloads/missing.bin"
+    [ "$status" -ne 0 ]
+    contains "$output" '*HTTP 404*not found*'
+    [ ! -e "$out" ]
+    [ -z "$(ls "$STUB_DIR" | grep 'out.bin.part')" ]
+}
+
+@test "raw --output: refuses to overwrite without --force, overwrites with it" {
+    local fixture="$STUB_DIR/fixture.bin" out="$STUB_DIR/out.bin"
+    printf 'new' > "$fixture"; printf 'old' > "$out"
+    stub_curl_to_file "$fixture" 200
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*--force*'
+    [ "$(cat "$out")" = "old" ]
+    run cmd_raw --output="$out" --force "/downloads/f"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$out")" = "new" ]
+}
+
+@test "raw --output: a dangling symlink at the target is refused without --force" {
+    local out="$STUB_DIR/link.bin" fixture="$STUB_DIR/fixture.bin"
+    printf 'x' > "$fixture"
+    ln -s "$STUB_DIR/nowhere" "$out"
+    stub_curl_to_file "$fixture" 200
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*--force*'
+    [ -L "$out" ]
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "raw --output: a target that appears during the download is not overwritten" {
+    local out="$STUB_DIR/out.bin" fixture="$STUB_DIR/fixture.bin"
+    printf 'downloaded' > "$fixture"
+    stub_curl_to_file "$fixture" 200 "$out"
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*appeared during the download*'
+    [ "$(cat "$out")" = "raced" ]
+    [ -z "$(ls "$STUB_DIR" | grep 'out.bin.part')" ]
+}
+
+@test "raw --output: a directory that appears during the download gets nothing inside it" {
+    local out="$STUB_DIR/out.bin" fixture="$STUB_DIR/fixture.bin"
+    printf 'downloaded' > "$fixture"
+    stub_curl_to_file "$fixture" 200 "$out/"
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    [ -d "$out" ]
+    [ -z "$(ls -A "$out")" ]
+    [ -z "$(ls "$STUB_DIR" | grep 'out.bin.part')" ]
+}
+
+@test "raw --output: a file name starting with - is written, not parsed as an option" {
+    local fixture="$STUB_DIR/fixture.bin"
+    printf 'bytes' > "$fixture"
+    stub_curl_to_file "$fixture" 200
+    cd "$STUB_DIR"
+    run cmd_raw --output=-artifact.zip "/downloads/artifact.zip"
+    [ "$status" -eq 0 ]
+    cmp "$fixture" "$STUB_DIR/-artifact.zip"
+}
+
+@test "raw: --text with --output, --force alone, and an empty --output are rejected" {
+    stub_curl '{}'
+    run cmd_raw --text --output="$STUB_DIR/x" "/f"
+    [ "$status" -ne 0 ]
+    run cmd_raw --force "/f"
+    [ "$status" -ne 0 ]
+    run cmd_raw --output= "/f"
+    [ "$status" -ne 0 ]
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "raw --output: transport failure dies and leaves no file behind" {
+    local out="$STUB_DIR/out.bin"
+    stub_curl_fail 6
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*network error*'
+    [ ! -e "$out" ]
+}
+
 @test "pipeline log: URL-encodes braced UUIDs in path segments" {
     stub_curl_seq \
         200 '{"uuid":"{p-1}","build_number":7}' \

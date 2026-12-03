@@ -295,6 +295,36 @@ EOF
     chmod +x "$STUB_DIR/curl"
 }
 
+# stub_curl_to_file <fixture-file> [http_code] [race-path]
+# Stub for api_get_to_file: `curl ... -o <file> -w "%{http_code}"`. Copies the
+# fixture's BYTES (binary-safe) to the -o target and prints only the status code,
+# as real curl does when -o redirects the body. With [race-path], also creates
+# that file during the call - a target that appears mid-download.
+stub_curl_to_file() {
+    local fixture="$1" code="${2:-200}" race="${3:-}"
+    cat >"$STUB_DIR/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$STUB_DIR/.calls"
+out=""
+while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+        -o) out="\$2"; shift 2 ;;
+        *)  shift ;;
+    esac
+done
+[[ -n "\$out" ]] && cat $(printf %q "$fixture") > "\$out"
+race=$(printf %q "$race")
+# race-path ending in "/" creates a directory, else a regular file
+case "\$race" in
+    "") ;;
+    */) mkdir -p "\$race" ;;
+    *)  printf 'raced' > "\$race" ;;
+esac
+printf '%s' $(printf %q "$code")
+EOF
+    chmod +x "$STUB_DIR/curl"
+}
+
 # stub_curl_fail [exit_code] — stub for a TRANSPORT failure: prints nothing and
 # exits non-zero, the way real curl behaves on DNS (6), connect (7) or TLS (35)
 # errors. Distinct from an HTTP error: curl exits 0 for a 4xx/5xx unless -f is

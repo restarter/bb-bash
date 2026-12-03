@@ -36,7 +36,8 @@
 #                                                 - Edit a comment
 #   bbb pr delete-comment <pr_id> <comment_id> - Delete a comment
 #   bbb pipeline log <build#> [--step=N]       - Pipeline step log by build number
-#   bbb raw [--text] <endpoint>                - Raw API call (GET; --text skips jq)
+#   bbb raw [--text | --output=<file> [--force]] <endpoint>
+#                                                 - Raw API call (GET; --text skips jq, --output writes bytes to a file)
 #   bbb raw-post <endpoint> <json>             - Raw API call (POST)
 #   bbb raw-put <endpoint> <json>              - Raw API call (PUT)
 #   bbb raw-delete <endpoint>                  - Raw API call (DELETE; exits non-zero on failure)
@@ -338,6 +339,58 @@ api_get_paged() {
     done
 
     printf '%s\n' "$merged"
+}
+
+# api_get_to_file <endpoint> <file>
+# GET an endpoint and write the response BYTES to <file>, for binary content
+# (Bitbucket Downloads, artifacts). api_get cannot: it captures the body with
+# $( ), which drops NUL bytes.
+#
+# The body lands in a temp file in the target's directory and is moved into
+# place only on success, so a failed or interrupted download never leaves a
+# truncated file under the requested name. Same -L rule as api_get: follow the
+# redirect to signed storage, NEVER --location-trusted (curl drops -u on an
+# origin change; trusting the redirect would leak the token).
+#
+# The overwrite policy lives HERE, at publication, not only in the caller's
+# early check: a file that appears during the download (or a dangling symlink,
+# which `-e` does not see) must still not be replaced without --force. Without
+# force the temp file is published with `link` (link(2): atomic, fails if the
+# name exists in any form). NOT `ln`: two-operand ln treats an existing
+# directory as a container and would drop the file inside it. With force, a
+# directory at the target is refused before `mv -f` for the same reason.
+# A relative path is prefixed with ./ so a name starting with "-" is never
+# parsed as an option by mktemp / link / mv.
+#
+# Dies on transport failure, an empty status, or HTTP >= 400 (temp file removed).
+api_get_to_file() {
+    local endpoint="$1" out="$2" force="${3:-0}"
+    case "$out" in /*) ;; *) out="./$out" ;; esac
+    local url="${BASE_URL}${endpoint}"
+    local tmp http_code
+    tmp=$(mktemp "${out}.part.XXXXXX") || die "cannot create a temporary file next to: $out"
+    if ! http_code=$(curl -s -L -o "$tmp" -w "%{http_code}" -u "${AUTH}" "$url"); then
+        rm -f "$tmp"
+        die "network error contacting Bitbucket (curl failed): $url"
+    fi
+    if [[ -z "$http_code" ]]; then
+        rm -f "$tmp"
+        die "no HTTP status from GET $endpoint"
+    fi
+    if [[ "$http_code" -ge 400 ]]; then
+        local msg
+        msg=$(jq -r '.error.message // .error // empty' "$tmp" 2>/dev/null || true)
+        rm -f "$tmp"
+        die "API error (HTTP $http_code): ${msg:-GET $endpoint}"
+    fi
+    if [[ "$force" -eq 1 ]]; then
+        [[ ! -d "$out" ]] || { rm -f "$tmp"; die "--output is a directory: $out"; }
+        mv -f "$tmp" "$out" || { rm -f "$tmp"; die "could not write: $out"; }
+    else
+        link "$tmp" "$out" 2>/dev/null \
+            || { rm -f "$tmp"; die "refusing to overwrite $out (it appeared during the download; pass --force)"; }
+        rm -f "$tmp"
+    fi
 }
 
 # api_post [--soft] <endpoint> <data>
@@ -1521,20 +1574,39 @@ cmd_pr_delete_comment() {
 }
 
 cmd_raw() {
-    local text=0
-    if [[ "${1:-}" == "--text" ]]; then
-        text=1
+    local text=0 output="" output_set=0 force=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --text)      text=1 ;;
+            --output=*)  output="${1#--output=}"; output_set=1 ;;
+            --force)     force=1 ;;
+            --*)         die "Unknown flag: $1" ;;
+            *)           break ;;
+        esac
         shift
-    fi
+    done
     local endpoint="${1:-}"
-    [[ -n "$endpoint" ]] || die "Usage: bbb raw [--text] <endpoint>"
+    [[ -n "$endpoint" ]] || die "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>"
     shift
     # Reject trailing args rather than dropping them: `bbb raw /foo --text`
     # would otherwise silently take the jq path and produce the empty stdout
     # that --text exists to fix.
-    [[ $# -eq 0 ]] || die "Unexpected argument: $1 (--text must come before the endpoint)"
+    [[ $# -eq 0 ]] || die "Unexpected argument: $1 (flags must come before the endpoint)"
+    [[ $text -eq 0 || $output_set -eq 0 ]] || die "--text and --output cannot be combined"
+    [[ $force -eq 0 || $output_set -eq 1 ]] || die "--force only applies to --output"
     normalize_raw_endpoint "$endpoint"
-    if [[ $text -eq 1 ]]; then
+    if [[ $output_set -eq 1 ]]; then
+        [[ -n "$output" ]] || die "--output requires a file path"
+        [[ ! -d "$output" ]] || die "--output is a directory: $output"
+        # -L too: a dangling symlink is invisible to -e
+        [[ $force -eq 1 || ( ! -e "$output" && ! -L "$output" ) ]] \
+            || die "refusing to overwrite $output (pass --force)"
+        case "$output" in /*) ;; *) output="./$output" ;; esac
+        api_get_to_file "$RAW_ENDPOINT" "$output" "$force"
+        local bytes
+        bytes=$(wc -c < "$output" | tr -d ' ')
+        echo "Saved ${bytes} bytes to ${output}"
+    elif [[ $text -eq 1 ]]; then
         # Plain-text passthrough. Some endpoints (pipeline step logs, diffs)
         # return text; forcing them through jq yields a parse error and, under
         # pipefail, an empty stdout.
@@ -1774,7 +1846,7 @@ command_help() {
         "pr edit-comment") echo "Usage: bbb pr edit-comment <pr_id> <comment_id> <text>" ;;
         "pr delete-comment") echo "Usage: bbb pr delete-comment <pr_id> <comment_id>" ;;
         "pipeline log") echo "Usage: bbb pipeline log <build#> [--step=N]" ;;
-        raw) echo "Usage: bbb raw [--text] <endpoint>" ;;
+        raw) echo "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>" ;;
         raw-post) echo "Usage: bbb raw-post <endpoint> <json>" ;;
         raw-put) echo "Usage: bbb raw-put <endpoint> <json>" ;;
         raw-delete) echo "Usage: bbb raw-delete <endpoint>" ;;
@@ -1814,7 +1886,8 @@ usage() {
     echo "  bbb pr edit-comment <pr_id> <comment_id> <text>  Edit a comment"
     echo "  bbb pr delete-comment <pr_id> <comment_id>   Delete a comment"
     echo "  bbb pipeline log <build#> [--step=N]         Pipeline step log by build number"
-    echo "  bbb raw [--text] <endpoint>                  Raw GET  (--text skips jq, e.g. for logs)"
+    echo "  bbb raw [--text | --output=<file> [--force]] <endpoint>"
+    echo "                                                  Raw GET  (--text skips jq, e.g. for logs; --output saves bytes)"
     echo "  bbb raw-post <endpoint> <json>               Raw POST"
     echo "  bbb raw-put <endpoint> <json>                Raw PUT"
     echo "  bbb raw-delete <endpoint>                    Raw DELETE (exits non-zero on failure)"
@@ -1892,7 +1965,7 @@ main() {
                 *)    usage; exit 1 ;;
             esac
             ;;
-        raw)           require_args 1 $# "Usage: bbb raw [--text] <endpoint>"; cmd_raw "$@" ;;
+        raw)           require_args 1 $# "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>"; cmd_raw "$@" ;;
         raw-post)      require_args 2 $# "Usage: bbb raw-post <endpoint> <json>"; cmd_raw_post "$1" "$2" ;;
         raw-put)       require_args 2 $# "Usage: bbb raw-put <endpoint> <json>"; cmd_raw_put "$1" "$2" ;;
         raw-delete)    require_args 1 $# "Usage: bbb raw-delete <endpoint>"; cmd_raw_delete "$1" ;;
