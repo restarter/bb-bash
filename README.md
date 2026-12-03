@@ -99,6 +99,7 @@ Mentioning Bitbucket work can activate the lazy skill implicitly. Use `/bbb` in 
 # From inside any bitbucket.org repo:
 bbb pr list                              # open PRs (default)
 bbb pr list --state=merged --author=alice
+bbb pr list --branch=feature/login --state=all   # every PR of one branch
 bbb pr show 42                           # details + who reviewed and how
 bbb pr diff 42 --stat                    # size only, no full diff fetched
 bbb pr diff 42
@@ -127,11 +128,13 @@ bbb pr ready 42                          # mark ready for review
 bbb pr create main "Title" "Description"
 bbb pr create main "Title" "Desc" --draft   # open it as a draft
 bbb pr update 42 --title="New title"
+bbb pr update 42 --description-file=desc.md   # fails on a missing/empty file; --clear-description clears
 bbb pr update 42 --destination=main       # retarget after the base PR merged
 bbb pr open 42                           # opens in browser
 
 bbb raw "/pullrequests"
 bbb raw --text "/pipelines/%7B...%7D/steps/%7B...%7D/log"   # plain text, no jq
+bbb raw --output=app.zip "/downloads/app.zip"              # binary-safe; refuses to overwrite without --force
 bbb raw-post "/pullrequests/42/comments" '{"content":{"raw":"test"}}'
 bbb raw-put "/pullrequests/42" '{"title":"t","destination":{"branch":{"name":"main"}}}'
 bbb raw-delete "/pullrequests/42/comments/99"               # non-zero exit on failure
