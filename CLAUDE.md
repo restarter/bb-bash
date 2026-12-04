@@ -34,10 +34,10 @@ bd close <id>         # Complete work
 4. **PUSH TO REMOTE** - This is MANDATORY:
    ```bash
    git pull --rebase
-   bd dolt push
    git push
    git status  # MUST show "up to date with origin"
    ```
+   Beads stays local on purpose (owner decision 2026-11-30): the Dolt remote bd would derive is the public GitHub repository, so never run `bd dolt push` and never add a Dolt remote unless the owner asks.
 5. **Clean up** - Clear stashes, prune remote branches
 6. **Verify** - All changes committed AND pushed
 7. **Hand off** - Provide context for next session
@@ -72,8 +72,8 @@ CI: see `.github/workflows/ci.yml` — runs shellcheck + bats on push/PR (SHA-pi
 Single-file bash script (`bbb`), divided into clearly-labeled sections. See [docs/design.md](docs/design.md) for full details. Quick map:
 
 1. Usage docstring (header comment)
-2. Helpers (`die`, `resolve_script_dir`, `require_args`, `require_numeric`, `require_pipeline_scan`, `urlencode`, `resolve_workspace_repo`, `batch_action`, `JQ_NORM`)
-3. API helpers (`api_get`, `api_post`, `api_put` — each with `--soft`; `api_delete`)
+2. Helpers (`die`, `resolve_script_dir`, `require_args`, `require_numeric`, `require_pipeline_scan`, `normalize_raw_endpoint`, `urlencode`, `resolve_workspace_repo`, `batch_action`, `JQ_NORM`)
+3. API helpers (`api_get`, `api_post`, `api_put` — each with `--soft`; `api_delete`; `api_get_to_file` for binary bodies)
 4. Commands (`cmd_pr_*`, `cmd_pipeline_*`, `cmd_raw*`)
 5. `usage()`
 6. `main()` router

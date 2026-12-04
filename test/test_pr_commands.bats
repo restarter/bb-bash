@@ -381,12 +381,93 @@ teardown() {
     not_contains "$(last_curl_call)" '*"description"*'
 }
 
-@test "pr update: --description=\"\" sends empty description (clearing)" {
+@test "pr update: --clear-description sends an empty description" {
     # Regression guard for the silent-drop bug fixed in this branch.
     stub_curl '{"id":5,"links":{"html":{"href":"http://x"}}}' 200
-    run cmd_pr_update 5 --description=
+    run cmd_pr_update 5 --clear-description
     [ "$status" -eq 0 ]
     contains "$(last_curl_call)" '*"description":""*'
+}
+
+@test "pr update: empty --description= is refused, nothing is sent" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description=
+    [ "$status" -ne 0 ]
+    contains "$output" '*--clear-description*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: whitespace-only --description is refused" {
+    stub_curl '{}'
+    run cmd_pr_update 5 "--description=   "
+    [ "$status" -ne 0 ]
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: --description-file sends the file content" {
+    printf 'line one\nline $two `x`\n' > "$STUB_DIR/d.md"
+    stub_curl '{"id":5,"links":{"html":{"href":"u"}}}'
+    run cmd_pr_update 5 --description-file="$STUB_DIR/d.md"
+    [ "$status" -eq 0 ]
+    # `contains` is a case glob: `\\n` matches jq's literal backslash-n; a bare `\n` would match only "n"
+    contains "$(last_curl_call)" '*line one\\nline $two `x`*'
+}
+
+@test "pr update: --description-file missing or empty is refused, nothing is sent" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description-file="$STUB_DIR/nope.md"
+    [ "$status" -ne 0 ]
+    contains "$output" '*not found*'
+    : > "$STUB_DIR/empty.md"
+    run cmd_pr_update 5 --description-file="$STUB_DIR/empty.md"
+    [ "$status" -ne 0 ]
+    contains "$output" '*is empty*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: an empty --description-file= is refused, alone or with --title" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description-file=
+    [ "$status" -ne 0 ]
+    contains "$output" '*not found*'
+    run cmd_pr_update 5 --description-file= --title=x
+    [ "$status" -ne 0 ]
+    contains "$output" '*not found*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: a whitespace-only --description-file is refused, nothing is sent" {
+    stub_curl '{}'
+    printf '  \n\t\n' > "$STUB_DIR/blank.md"
+    run cmd_pr_update 5 --description-file="$STUB_DIR/blank.md"
+    [ "$status" -ne 0 ]
+    contains "$output" '*is empty*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: a directory as --description-file is refused, nothing is sent" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description-file="$STUB_DIR"
+    [ "$status" -ne 0 ]
+    contains "$output" '*not a regular file*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: a --description-file named - is read as a file, not stdin" {
+    stub_curl '{"id":5,"links":{"html":{"href":"u"}}}'
+    cd "$STUB_DIR"
+    printf 'from the file\n' > ./-
+    run cmd_pr_update 5 --description-file=- <<<'from stdin'
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*"description":"from the file"*'
+    not_contains "$(last_curl_call)" '*from stdin*'
+}
+
+@test "pr update: two description flags are refused" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --description=x --clear-description
+    [ "$status" -ne 0 ]
+    contains "$output" '*only one of*'
 }
 
 @test "pr update: reviewers payload uses username objects" {
@@ -458,11 +539,42 @@ teardown() {
     contains "$(last_curl_call)" '*state=OPEN*'
 }
 
-@test "pr list: --state=all omits state filter from query" {
-    stub_curl '{"values":[]}' 200
+@test "pr list: --state=all sends every state as a repeated parameter" {
+    stub_curl '{"values":[]}'
     run cmd_pr_list --state=all
     [ "$status" -eq 0 ]
-    not_contains "$(last_curl_call)" '*state=*'
+    contains "$(last_curl_call)" '*state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED*'
+}
+
+@test "pr list: a single --state sends exactly one state" {
+    stub_curl '{"values":[]}'
+    run cmd_pr_list --state=merged
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*state=MERGED*'
+    not_contains "$(last_curl_call)" '*state=OPEN*'
+}
+
+@test "pr list: --branch filters by source branch (URL-encoded BBQL) and notes the OPEN default" {
+    stub_curl '{"values":[]}'
+    run cmd_pr_list --branch=feature/x
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*q=source.branch.name%3D%22feature%2Fx%22*'
+    contains "$output" '*--state=all*'
+}
+
+@test "pr list: --branch with --author ANDs both filters, no note with an explicit state" {
+    stub_curl '{"values":[]}'
+    run cmd_pr_list --branch=b --author=alice --state=all
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*author.username*AND*source.branch.name*'
+    not_contains "$output" '*Note:*'
+}
+
+@test "pr list: empty --branch= is refused" {
+    stub_curl '{"values":[]}'
+    run cmd_pr_list --branch=
+    [ "$status" -ne 0 ]
+    [ ! -s "$STUB_DIR/.calls" ]
 }
 
 @test "pr list: --reviewer rejected with helpful message" {
@@ -917,6 +1029,147 @@ EOF
     run cmd_raw_delete "/pullrequests/5/comments/9"
     [ "$status" -ne 0 ]
     contains "$output" '*no HTTP status*'
+}
+
+@test "raw: adds the missing leading slash to the endpoint" {
+    stub_curl '{"a":1}'
+    run cmd_raw "pipelines/5"
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*/repositories/testws/testrepo/pipelines/5*'
+    not_contains "$(last_curl_call)" '*testrepopipelines*'
+}
+
+@test "raw: rejects a full URL instead of sending credentials to it" {
+    stub_curl '{}'
+    run cmd_raw "https://example.com/x"
+    [ "$status" -ne 0 ]
+    contains "$output" '*repository-relative*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "raw-post, raw-put, raw-delete: add the missing leading slash" {
+    stub_curl '{"id":1}'
+    run cmd_raw_post "pullrequests/5/comments" '{"content":{"raw":"x"}}'
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*/testrepo/pullrequests/5/comments*'
+    run cmd_raw_put "pullrequests/5" '{"title":"t"}'
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*/testrepo/pullrequests/5*'
+    stub_curl_code 204
+    run cmd_raw_delete "pullrequests/5/comments/9"
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*/testrepo/pullrequests/5/comments/9*'
+}
+
+@test "raw-delete: rejects a full URL" {
+    stub_curl_code 204
+    run cmd_raw_delete "//evil.example/x"
+    [ "$status" -ne 0 ]
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "raw --output: writes binary bytes unchanged, NUL included" {
+    local fixture="$STUB_DIR/fixture.bin" out="$STUB_DIR/out.bin"
+    printf 'A\000B\377\000C' > "$fixture"
+    stub_curl_to_file "$fixture" 200
+    run cmd_raw --output="$out" "/downloads/file.bin"
+    [ "$status" -eq 0 ]
+    cmp "$fixture" "$out"
+    contains "$output" '*Saved 6 bytes*'
+    contains "$(last_curl_call)" '*-L*'
+    not_contains "$(last_curl_call)" '*--location-trusted*'
+    contains "$(last_curl_call)" '*/testrepo/downloads/file.bin*'
+}
+
+@test "raw --output: HTTP error dies and leaves no file behind" {
+    local fixture="$STUB_DIR/err.json" out="$STUB_DIR/out.bin"
+    printf '{"error":{"message":"not found"}}' > "$fixture"
+    stub_curl_to_file "$fixture" 404
+    run cmd_raw --output="$out" "/downloads/missing.bin"
+    [ "$status" -ne 0 ]
+    contains "$output" '*HTTP 404*not found*'
+    [ ! -e "$out" ]
+    [ -z "$(ls "$STUB_DIR" | grep 'out.bin.part')" ]
+}
+
+@test "raw --output: refuses to overwrite without --force, overwrites with it" {
+    local fixture="$STUB_DIR/fixture.bin" out="$STUB_DIR/out.bin"
+    printf 'new' > "$fixture"; printf 'old' > "$out"
+    stub_curl_to_file "$fixture" 200
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*--force*'
+    [ "$(cat "$out")" = "old" ]
+    run cmd_raw --output="$out" --force "/downloads/f"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$out")" = "new" ]
+}
+
+@test "raw --output: a dangling symlink at the target is refused without --force" {
+    local out="$STUB_DIR/link.bin" fixture="$STUB_DIR/fixture.bin"
+    printf 'x' > "$fixture"
+    ln -s "$STUB_DIR/nowhere" "$out"
+    stub_curl_to_file "$fixture" 200
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*--force*'
+    [ -L "$out" ]
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "raw --output: a target that appears during the download is not overwritten" {
+    local out="$STUB_DIR/out.bin" fixture="$STUB_DIR/fixture.bin"
+    printf 'downloaded' > "$fixture"
+    stub_curl_to_file "$fixture" 200 "$out"
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*appeared during the download*'
+    [ "$(cat "$out")" = "raced" ]
+    [ -z "$(ls "$STUB_DIR" | grep 'out.bin.part')" ]
+}
+
+@test "raw --output: a directory that appears during the download gets nothing inside it" {
+    local out="$STUB_DIR/out.bin" fixture="$STUB_DIR/fixture.bin"
+    printf 'downloaded' > "$fixture"
+    stub_curl_to_file "$fixture" 200 "$out/"
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    [ -d "$out" ]
+    [ -z "$(ls -A "$out")" ]
+    [ -z "$(ls "$STUB_DIR" | grep 'out.bin.part')" ]
+}
+
+@test "raw --output: a file name starting with - is written, not parsed as an option" {
+    local fixture="$STUB_DIR/fixture.bin"
+    printf 'bytes' > "$fixture"
+    stub_curl_to_file "$fixture" 200
+    cd "$STUB_DIR"
+    run cmd_raw --output=-artifact.zip "/downloads/artifact.zip"
+    [ "$status" -eq 0 ]
+    cmp "$fixture" "$STUB_DIR/-artifact.zip"
+}
+
+@test "raw: --text with --output, --force alone, and an empty --output are rejected" {
+    stub_curl '{}'
+    run cmd_raw --text --output="$STUB_DIR/x" "/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*cannot be combined*'
+    run cmd_raw --force "/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*only applies to --output*'
+    run cmd_raw --output= "/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*requires a file path*'
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "raw --output: transport failure dies and leaves no file behind" {
+    local out="$STUB_DIR/out.bin"
+    stub_curl_fail 6
+    run cmd_raw --output="$out" "/downloads/f"
+    [ "$status" -ne 0 ]
+    contains "$output" '*network error*'
+    [ ! -e "$out" ]
 }
 
 @test "pipeline log: URL-encodes braced UUIDs in path segments" {

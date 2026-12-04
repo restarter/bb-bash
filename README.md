@@ -37,7 +37,7 @@ BB_BASH_EMAIL="you@example.com"
 BB_BASH_TOKEN="<api-token>"
 ```
 
-Workspace/repo are [auto-detected](#how-auto-detect-works) from `git remote`. Override with `BB_BASH_WORKSPACE` + `BB_BASH_REPO` (outside a git repo) or `BB_BASH_REMOTE=<name>` to pick a specific remote.
+Workspace/repo are [auto-detected](#how-auto-detect-works) from `git remote`. Outside a git repo (or in one without a Bitbucket remote) set `BB_BASH_WORKSPACE` + `BB_BASH_REPO`; they do not override a detected remote. `BB_BASH_REMOTE=<name>` picks a specific remote.
 
 ## For AI agents
 
@@ -99,6 +99,7 @@ Mentioning Bitbucket work can activate the lazy skill implicitly. Use `/bbb` in 
 # From inside any bitbucket.org repo:
 bbb pr list                              # open PRs (default)
 bbb pr list --state=merged --author=alice
+bbb pr list --branch=feature/login --state=all   # every PR of one branch
 bbb pr show 42                           # details + who reviewed and how
 bbb pr diff 42 --stat                    # size only, no full diff fetched
 bbb pr diff 42
@@ -127,11 +128,13 @@ bbb pr ready 42                          # mark ready for review
 bbb pr create main "Title" "Description"
 bbb pr create main "Title" "Desc" --draft   # open it as a draft
 bbb pr update 42 --title="New title"
+bbb pr update 42 --description-file=desc.md   # fails on a missing/empty file; --clear-description clears
 bbb pr update 42 --destination=main       # retarget after the base PR merged
 bbb pr open 42                           # opens in browser
 
 bbb raw "/pullrequests"
 bbb raw --text "/pipelines/%7B...%7D/steps/%7B...%7D/log"   # plain text, no jq
+bbb raw --output=app.zip "/downloads/app.zip"              # binary-safe; refuses to overwrite without --force
 bbb raw-post "/pullrequests/42/comments" '{"content":{"raw":"test"}}'
 bbb raw-put "/pullrequests/42" '{"title":"t","destination":{"branch":{"name":"main"}}}'
 bbb raw-delete "/pullrequests/42/comments/99"               # non-zero exit on failure
@@ -155,7 +158,7 @@ Line numbers are real file line numbers, not diff line numbers.
 `bbb` resolves workspace/repo per invocation. See [docs/design.md](docs/design.md) for the authoritative precedence chain. tl;dr:
 
 - Inside a git repo with a `bitbucket.org` or `ssh.bitbucket.org` remote → workspace/repo derived from `origin` (or first matching remote).
-- Outside a git repo, or for one-off overrides → set env vars:
+- Outside a git repo, or in a repo with no Bitbucket remote → set env vars (they are a fallback; a detected remote wins):
 
   ```bash
   BB_BASH_WORKSPACE=mycompany BB_BASH_REPO=myproject bbb pr list

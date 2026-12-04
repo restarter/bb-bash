@@ -9,10 +9,11 @@
 # documented in README.md / scripts/install.sh.
 #
 # Usage (see usage() for the live list; this header summarizes):
-#   bbb pr list [--state=<s>] [--author=<u>]   - List PRs (default: open)
+#   bbb pr list [--state=<s>] [--author=<u>] [--branch=<b>]
+#                                                 - List PRs (default: open; --branch filters by source branch)
 #   bbb pr create <target> <title> [desc] [--draft]
 #                                                 - Create PR from current branch; --draft opens it as a draft
-#   bbb pr update <id> [--title=...] [--description=...] [--reviewers=u1,u2] [--destination=<branch>]
+#   bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]
 #                                                 - Update PR metadata; --destination retargets the PR
 #   bbb pr show <id>                           - PR details + changed files
 #   bbb pr open <id>                           - Open PR in default browser
@@ -36,7 +37,8 @@
 #                                                 - Edit a comment
 #   bbb pr delete-comment <pr_id> <comment_id> - Delete a comment
 #   bbb pipeline log <build#> [--step=N]       - Pipeline step log by build number
-#   bbb raw [--text] <endpoint>                - Raw API call (GET; --text skips jq)
+#   bbb raw [--text | --output=<file> [--force]] <endpoint>
+#                                                 - Raw API call (GET; --text skips jq, --output writes bytes to a file)
 #   bbb raw-post <endpoint> <json>             - Raw API call (POST)
 #   bbb raw-put <endpoint> <json>              - Raw API call (PUT)
 #   bbb raw-delete <endpoint>                  - Raw API call (DELETE; exits non-zero on failure)
@@ -84,8 +86,24 @@ resolve_workspace_repo() {
         local stripped="${url%/}"
         stripped="${stripped%.git}"
         stripped="${stripped%/}"
-        # Drop everything up to and including bitbucket.org[:/]
-        stripped="${stripped#*bitbucket.org[:/]}"
+        # Drop everything up to and including bitbucket.org[:/] (or, for a
+        # scheme URL with a port, bitbucket.org:PORT/).
+        # A port exists only in scheme URLs (ssh://host:22/..., https://host:443/...).
+        # In scp form (git@host:path) everything after ':' is the path, so a
+        # leading number there is a workspace, which is a legal slug.
+        local port_re='://([^/@]*@)?(ssh\.)?bitbucket\.org:[0-9]+/'
+        if [[ "$stripped" =~ $port_re ]]; then
+            stripped="${stripped#*bitbucket.org:}"   # "22/ws/repo"
+            stripped="${stripped#*/}"                 # "ws/repo"
+        else
+            stripped="${stripped#*bitbucket.org[:/]}"
+            # scp form with a numeric first segment AND two more segments is a
+            # port written where git's scp syntax has none (git@host:22/ws/repo).
+            local scp_port_re='^[0-9]+/[^/]+/[^/]+'
+            if [[ "$url" != *://* && "$stripped" =~ $scp_port_re ]]; then
+                die "remote URL puts a port in scp syntax, which has none: $url (use ssh://git@host:PORT/ws/repo.git)"
+            fi
+        fi
         WORKSPACE="${stripped%%/*}"
         local rest="${stripped#*/}"
         REPO="${rest%%/*}"  # drop any trailing path segments
@@ -221,6 +239,26 @@ require_pipeline_scan() {
     PIPELINE_SCAN="$n"
 }
 
+# normalize_raw_endpoint <endpoint> — validate a raw-command endpoint and publish
+# it, repository-relative and slash-led, in RAW_ENDPOINT.
+#
+# MUST be called as a plain statement, never inside $( ): die() in a command
+# substitution kills only the subshell (see require_pipeline_scan).
+#
+# BASE_URL already ends at /repositories/{ws}/{repo}, so "pipelines/5" without
+# the slash became ".../{repo}pipelines/5" and Bitbucket answered a 404 that
+# reads like a permission problem. A full URL is refused rather than trimmed:
+# the credentials go to BASE_URL only, never to a host taken from an argument.
+normalize_raw_endpoint() {
+    local ep="$1"
+    case "$ep" in
+        http://*|https://*|//*)
+            die "raw endpoints are repository-relative (e.g. /pullrequests/5), not full URLs: $ep" ;;
+    esac
+    [[ "$ep" == /* ]] || ep="/$ep"
+    RAW_ENDPOINT="$ep"
+}
+
 # api_get [--soft] <endpoint>
 # Default: dies on HTTP >=400.
 # --soft: prints body to stdout, returns 1 on HTTP >=400.
@@ -318,6 +356,78 @@ api_get_paged() {
     done
 
     printf '%s\n' "$merged"
+}
+
+# api_get_to_file <endpoint> <file>
+# GET an endpoint and write the response BYTES to <file>, for binary content
+# (Bitbucket Downloads, artifacts). api_get cannot: it captures the body with
+# $( ), which drops NUL bytes.
+#
+# The body lands in a temp file in the target's directory and is moved into
+# place only on success, so a failed or interrupted download never leaves a
+# truncated file under the requested name. Same -L rule as api_get: follow the
+# redirect to signed storage, NEVER --location-trusted (curl drops -u on an
+# origin change; trusting the redirect would leak the token).
+#
+# The overwrite policy lives HERE, at publication, not only in the caller's
+# early check: a file that appears during the download (or a dangling symlink,
+# which `-e` does not see) must still not be replaced without --force. Without
+# force the temp file is published with `link` (link(2): atomic, fails if the
+# name exists in any form). NOT `ln`: two-operand ln treats an existing
+# directory as a container and would drop the file inside it. With force, a
+# directory at the target is refused before `mv -f` for the same reason.
+# A relative path is prefixed with ./ so a name starting with "-" is never
+# parsed as an option by mktemp / link / mv.
+#
+# An interrupt (INT / TERM / HUP) during the download removes the temp file
+# and exits 130; the trap is cleared on every way out of this function, so it
+# never outlives the download. No EXIT trap: that would be global state.
+#
+# Dies on transport failure, an empty status, or HTTP >= 400 (temp file removed).
+api_get_to_file() {
+    local endpoint="$1" out="$2" force="${3:-0}"
+    case "$out" in /*) ;; *) out="./$out" ;; esac
+    local url="${BASE_URL}${endpoint}"
+    local tmp http_code
+    tmp=$(mktemp "${out}.part.XXXXXX") || die "cannot create a temporary file next to: $out"
+    # The trap string is evaluated later, so the path is quoted now.
+    # shellcheck disable=SC2064
+    trap "rm -f $(printf '%q' "$tmp"); exit 130" INT TERM HUP
+    if ! http_code=$(curl -s -L -o "$tmp" -w "%{http_code}" -u "${AUTH}" "$url"); then
+        rm -f "$tmp"
+        trap - INT TERM HUP
+        die "network error contacting Bitbucket (curl failed): $url"
+    fi
+    if [[ -z "$http_code" ]]; then
+        rm -f "$tmp"
+        trap - INT TERM HUP
+        die "no HTTP status from GET $endpoint"
+    fi
+    if [[ "$http_code" -ge 400 ]]; then
+        local msg
+        msg=$(jq -r '.error.message // .error // empty' "$tmp" 2>/dev/null || true)
+        rm -f "$tmp"
+        trap - INT TERM HUP
+        die "API error (HTTP $http_code): ${msg:-GET $endpoint}"
+    fi
+    if [[ "$force" -eq 1 ]]; then
+        [[ ! -d "$out" ]] || { rm -f "$tmp"; trap - INT TERM HUP; die "--output is a directory: $out"; }
+        mv -f "$tmp" "$out" || { rm -f "$tmp"; trap - INT TERM HUP; die "could not write: $out"; }
+    else
+        local link_err
+        if ! link_err=$(link "$tmp" "$out" 2>&1); then
+            rm -f "$tmp"
+            trap - INT TERM HUP
+            # link(2) also fails on a filesystem without hard links; only an
+            # existing target is the overwrite case.
+            if [[ -e "$out" || -L "$out" ]]; then
+                die "refusing to overwrite $out (it appeared during the download; pass --force)"
+            fi
+            die "could not publish $out (hard links unsupported on this filesystem? retry with --force)${link_err:+: $link_err}"
+        fi
+        rm -f "$tmp"
+    fi
+    trap - INT TERM HUP
 }
 
 # api_post [--soft] <endpoint> <data>
@@ -718,12 +828,12 @@ _agent_status_line_marked() {
 }
 
 # --- Commands ---
-# pr list [--state=open|merged|declined|superseded|all] [--author=<user>]
+# pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]
 # Default --state=open preserves prior behavior.
 # Note: --reviewer is not yet supported because Bitbucket BBQL doesn't
 # allow filtering on `reviewers.username`. Tracked in bb-api-oja.
 cmd_pr_list() {
-    local state="OPEN" author=""
+    local state_q="state=OPEN" state_given=0 author="" branch="" branch_set=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --state=*)
@@ -733,10 +843,16 @@ cmd_pr_list() {
                 raw_lower=$(echo "$raw" | tr '[:upper:]' '[:lower:]')
                 raw_upper=$(echo "$raw" | tr '[:lower:]' '[:upper:]')
                 case "$raw_lower" in
-                    open|merged|declined|superseded)  state="$raw_upper" ;;
-                    all)                              state="" ;;
-                    *)                                die "Unknown --state value: $raw (open|merged|declined|superseded|all)" ;;
+                    open|merged|declined|superseded)  state_q="state=${raw_upper}" ;;
+                    # Bitbucket defaults to OPEN when no state is sent, so "all"
+                    # must name every state; the parameter may repeat.
+                    all)  state_q="state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED" ;;
+                    *)    die "Unknown --state value: $raw (open|merged|declined|superseded|all)" ;;
                 esac
+                state_given=1
+                ;;
+            --branch=*)
+                branch="${1#--branch=}"; branch_set=1
                 ;;
             --author=*)
                 author="${1#--author=}"
@@ -751,8 +867,9 @@ cmd_pr_list() {
         shift
     done
 
-    local query="pagelen=50"
-    [[ -n "$state" ]] && query="${query}&state=${state}"
+    [[ $branch_set -eq 0 || -n "$branch" ]] || die "--branch requires a branch name"
+
+    local query="pagelen=50&${state_q}"
 
     # Build BBQL filter; join with " AND " via explicit loop (IFS join uses
     # only first character of IFS, so the IFS=' AND ' trick silently joins
@@ -762,6 +879,11 @@ cmd_pr_list() {
         local quoted
         quoted=$(jq -Rrn --arg v "$author" '"author.username=" + ($v | tojson)')
         filters+=("$quoted")
+    fi
+    if [[ -n "$branch" ]]; then
+        local bquoted
+        bquoted=$(jq -Rrn --arg v "$branch" '"source.branch.name=" + ($v | tojson)')
+        filters+=("$bquoted")
     fi
     if [[ ${#filters[@]} -gt 0 ]]; then
         local q="${filters[0]}"
@@ -774,6 +896,10 @@ cmd_pr_list() {
         local q_encoded
         q_encoded=$(urlencode "$q")
         query="${query}&q=${q_encoded}"
+    fi
+
+    if [[ -n "$branch" && $state_given -eq 0 ]]; then
+        echo "Note: only OPEN pull requests are shown; pass --state=all for every state" >&2
     fi
 
     api_get_paged "/pullrequests?${query}" | jq -r '
@@ -843,7 +969,8 @@ cmd_pr_create() {
         | jq -r '"PR #\(.id) created: \(.links.html.href)"'
 }
 
-# pr update <id> [--title=...] [--description=...] [--reviewers=user1,user2] [--destination=<branch>]
+# pr update <id> [--title=...] [--description=... | --description-file=<path> | --clear-description]
+#           [--reviewers=user1,user2] [--destination=<branch>]
 # Reviewers list is FULL replacement (Bitbucket API has no PATCH semantics).
 # Reviewers passed as Bitbucket usernames; the API has been deprecating
 # username as a stable identifier — tracked in bb-api-oja for UUID migration.
@@ -851,31 +978,58 @@ cmd_pr_create() {
 # --destination retargets the PR. Stacked PRs need this: once the base PR
 # merges, its child still points at a branch that no longer receives commits.
 cmd_pr_update() {
-    require_args 1 $# "Usage: bbb pr update <id> [--title=<t>] [--description=<d>] [--reviewers=u1,u2] [--destination=<branch>]"
+    require_args 1 $# "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]"
     local pr_id="$1"
     require_numeric "PR id" "$pr_id"
     shift
     local title="" desc="" reviewers="" dest=""
     local title_set=0 desc_set=0 reviewers_set=0 dest_set=0
+    local desc_file="" desc_file_set=0 desc_clear=0 desc_src=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --title=*)        title="${1#--title=}"; title_set=1 ;;
-            --description=*)  desc="${1#--description=}"; desc_set=1 ;;
+            --description=*)       desc="${1#--description=}"; desc_set=1; desc_src=$((desc_src + 1)) ;;
+            --description-file=*)  desc_file="${1#--description-file=}"; desc_file_set=1; desc_src=$((desc_src + 1)) ;;
+            --clear-description)   desc_clear=1; desc_src=$((desc_src + 1)) ;;
             --reviewers=*)    reviewers="${1#--reviewers=}"; reviewers_set=1 ;;
             --destination=*)  dest="${1#--destination=}"; dest_set=1 ;;
             *)                die "Unknown flag: $1" ;;
         esac
         shift
     done
+    [[ $desc_src -le 1 ]] \
+        || die "pass only one of --description, --description-file, --clear-description"
+    if [[ $desc_file_set -eq 1 ]]; then
+        [[ -n "$desc_file" && -e "$desc_file" ]] \
+            || die "--description-file not found: $desc_file"
+        [[ -f "$desc_file" ]] \
+            || die "--description-file is not a regular file: $desc_file"
+        [[ -r "$desc_file" ]] \
+            || die "--description-file is not readable: $desc_file"
+        # A redirection, not `cat -- <path>`: cat reads stdin for an operand "-"
+        # even after --, so a file literally named "-" would send unrelated input.
+        desc=$(cat < "$desc_file") || die "cannot read --description-file: $desc_file"
+        desc_set=1
+        [[ -n "${desc//[[:space:]]/}" ]] \
+            || die "--description-file is empty: $desc_file (use --clear-description to clear the description)"
+    elif [[ $desc_set -eq 1 ]]; then
+        # An empty --description= is how `--description="$(cat missing.md)"`
+        # arrives: cat's failure dies inside the caller's $( ) and bbb only sees
+        # "". Sending it would wipe the PR description with no warning.
+        [[ -n "${desc//[[:space:]]/}" ]] \
+            || die "empty --description (use --clear-description to clear it on purpose)"
+    elif [[ $desc_clear -eq 1 ]]; then
+        desc=""
+        desc_set=1
+    fi
     [[ $title_set -eq 1 || $desc_set -eq 1 || $reviewers_set -eq 1 || $dest_set -eq 1 ]] \
-        || die "Nothing to update (pass --title, --description, --reviewers, or --destination)"
+        || die "Nothing to update (pass --title, --description, --description-file, --clear-description, --reviewers, or --destination)"
     # An empty --destination= is a caller mistake, not a "clear the field" request:
     # a PR always has a destination, so there is nothing to clear it to.
     [[ $dest_set -eq 0 || -n "$dest" ]] || die "--destination requires a branch name"
 
-    # Send the field if the flag was passed, even when the value is empty
-    # (clearing description, for example). Previously empty values were
-    # silently dropped, producing a no-op PUT that pretended to succeed.
+    # Send the field if a description flag was given; an empty value reaches
+    # here only through --clear-description.
     local payload="{}"
     [[ $title_set -eq 1 ]]    && payload=$(echo "$payload" | jq -c --arg t "$title" '. + {title: $t}')
     [[ $desc_set -eq 1 ]]     && payload=$(echo "$payload" | jq -c --arg d "$desc" '. + {description: $d}')
@@ -1501,38 +1655,57 @@ cmd_pr_delete_comment() {
 }
 
 cmd_raw() {
-    local text=0
-    if [[ "${1:-}" == "--text" ]]; then
-        text=1
+    local text=0 output="" output_set=0 force=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --text)      text=1 ;;
+            --output=*)  output="${1#--output=}"; output_set=1 ;;
+            --force)     force=1 ;;
+            --*)         die "Unknown flag: $1" ;;
+            *)           break ;;
+        esac
         shift
-    fi
+    done
     local endpoint="${1:-}"
-    [[ -n "$endpoint" ]] || die "Usage: bbb raw [--text] <endpoint>"
+    [[ -n "$endpoint" ]] || die "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>"
     shift
     # Reject trailing args rather than dropping them: `bbb raw /foo --text`
     # would otherwise silently take the jq path and produce the empty stdout
     # that --text exists to fix.
-    [[ $# -eq 0 ]] || die "Unexpected argument: $1 (--text must come before the endpoint)"
-    if [[ $text -eq 1 ]]; then
+    [[ $# -eq 0 ]] || die "Unexpected argument: $1 (flags must come before the endpoint)"
+    [[ $text -eq 0 || $output_set -eq 0 ]] || die "--text and --output cannot be combined"
+    [[ $force -eq 0 || $output_set -eq 1 ]] || die "--force only applies to --output"
+    normalize_raw_endpoint "$endpoint"
+    if [[ $output_set -eq 1 ]]; then
+        [[ -n "$output" ]] || die "--output requires a file path"
+        [[ ! -d "$output" ]] || die "--output is a directory: $output"
+        # -L too: a dangling symlink is invisible to -e
+        [[ $force -eq 1 || ( ! -e "$output" && ! -L "$output" ) ]] \
+            || die "refusing to overwrite $output (pass --force)"
+        api_get_to_file "$RAW_ENDPOINT" "$output" "$force"
+        local bytes
+        bytes=$(wc -c < "$output" | tr -d ' ')
+        echo "Saved ${bytes} bytes to ${output}"
+    elif [[ $text -eq 1 ]]; then
         # Plain-text passthrough. Some endpoints (pipeline step logs, diffs)
         # return text; forcing them through jq yields a parse error and, under
         # pipefail, an empty stdout.
-        api_get "$endpoint"
+        api_get "$RAW_ENDPOINT"
     else
-        api_get "$endpoint" | jq '.'
+        api_get "$RAW_ENDPOINT" | jq '.'
     fi
 }
 
 cmd_raw_post() {
-    local endpoint="$1"
+    normalize_raw_endpoint "$1"
     local data="$2"
-    api_post "$endpoint" "$data" | jq '.'
+    api_post "$RAW_ENDPOINT" "$data" | jq '.'
 }
 
 cmd_raw_put() {
-    local endpoint="$1"
+    normalize_raw_endpoint "$1"
     local data="$2"
-    api_put "$endpoint" "$data" | jq '.'
+    api_put "$RAW_ENDPOINT" "$data" | jq '.'
 }
 
 # raw-delete <endpoint>
@@ -1545,15 +1718,15 @@ cmd_raw_put() {
 # script running under `set -e` — or an agent checking the exit status instead
 # of parsing stdout — has to be able to see the failure.
 cmd_raw_delete() {
-    local endpoint="$1"
+    normalize_raw_endpoint "$1"
     local status
-    status=$(api_delete "$endpoint")
+    status=$(api_delete "$RAW_ENDPOINT")
     # An empty status means curl produced no code. See api_get, where the same
     # trap is spelled out: [[ "" -ge 400 ]] is FALSE and would sail straight
     # through the check below.
-    [[ -n "$status" ]] || die "no HTTP status from DELETE $endpoint"
+    [[ -n "$status" ]] || die "no HTTP status from DELETE $RAW_ENDPOINT"
     if [[ "$status" -ge 400 ]]; then
-        die "API error (HTTP $status): DELETE $endpoint"
+        die "API error (HTTP $status): DELETE $RAW_ENDPOINT"
     fi
     echo "Deleted (HTTP ${status})"
 }
@@ -1731,9 +1904,9 @@ EOF
 command_help() {
     local key="$*"
     case "$key" in
-        "pr list") echo "Usage: bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>]" ;;
+        "pr list") echo "Usage: bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]" ;;
         "pr create") echo 'Usage: bbb pr create <target_branch> "title" [description] [--draft]' ;;
-        "pr update") echo "Usage: bbb pr update <id> [--title=<t>] [--description=<d>] [--reviewers=u1,u2] [--destination=<branch>]" ;;
+        "pr update") echo "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]" ;;
         "pr show") echo "Usage: bbb pr show <id>" ;;
         "pr open") echo "Usage: bbb pr open <id>" ;;
         "pr diff") echo "Usage: bbb pr diff <id> [--stat]" ;;
@@ -1753,7 +1926,7 @@ command_help() {
         "pr edit-comment") echo "Usage: bbb pr edit-comment <pr_id> <comment_id> <text>" ;;
         "pr delete-comment") echo "Usage: bbb pr delete-comment <pr_id> <comment_id>" ;;
         "pipeline log") echo "Usage: bbb pipeline log <build#> [--step=N]" ;;
-        raw) echo "Usage: bbb raw [--text] <endpoint>" ;;
+        raw) echo "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>" ;;
         raw-post) echo "Usage: bbb raw-post <endpoint> <json>" ;;
         raw-put) echo "Usage: bbb raw-put <endpoint> <json>" ;;
         raw-delete) echo "Usage: bbb raw-delete <endpoint>" ;;
@@ -1770,9 +1943,9 @@ usage() {
     echo "bb-bash - Bitbucket API wrapper for ${WORKSPACE:-<workspace>}/${REPO:-<repo>}"
     echo ""
     echo "Usage:"
-    echo "  bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>]   List PRs"
+    echo "  bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]   List PRs"
     echo "  bbb pr create <target> <title> [desc] [--draft]  Create PR from current branch (--draft: as a draft)"
-    echo "  bbb pr update <id> [--title=<t>] [--description=<d>] [--reviewers=u1,u2] [--destination=<branch>]"
+    echo "  bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]"
     echo "                                               Update PR metadata (--destination retargets)"
     echo "  bbb pr show <id>                             PR details + changed files"
     echo "  bbb pr open <id>                             Open PR in default browser"
@@ -1793,7 +1966,8 @@ usage() {
     echo "  bbb pr edit-comment <pr_id> <comment_id> <text>  Edit a comment"
     echo "  bbb pr delete-comment <pr_id> <comment_id>   Delete a comment"
     echo "  bbb pipeline log <build#> [--step=N]         Pipeline step log by build number"
-    echo "  bbb raw [--text] <endpoint>                  Raw GET  (--text skips jq, e.g. for logs)"
+    echo "  bbb raw [--text | --output=<file> [--force]] <endpoint>"
+    echo "                                                  Raw GET  (--text skips jq, e.g. for logs; --output saves bytes)"
     echo "  bbb raw-post <endpoint> <json>               Raw POST"
     echo "  bbb raw-put <endpoint> <json>                Raw PUT"
     echo "  bbb raw-delete <endpoint>                    Raw DELETE (exits non-zero on failure)"
@@ -1871,7 +2045,7 @@ main() {
                 *)    usage; exit 1 ;;
             esac
             ;;
-        raw)           require_args 1 $# "Usage: bbb raw [--text] <endpoint>"; cmd_raw "$@" ;;
+        raw)           require_args 1 $# "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>"; cmd_raw "$@" ;;
         raw-post)      require_args 2 $# "Usage: bbb raw-post <endpoint> <json>"; cmd_raw_post "$1" "$2" ;;
         raw-put)       require_args 2 $# "Usage: bbb raw-put <endpoint> <json>"; cmd_raw_put "$1" "$2" ;;
         raw-delete)    require_args 1 $# "Usage: bbb raw-delete <endpoint>"; cmd_raw_delete "$1" ;;

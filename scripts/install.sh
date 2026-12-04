@@ -292,7 +292,8 @@ _bbb_install_main() {
     log_success "Fetched ${BIN_NAME} and .env.example"
 
     # Sanity-check the downloaded bbb is actually a bash script.
-    head -1 "${DOWNLOAD_TMP}/${BIN_NAME}" | grep -q '^#!/usr/bin/env bash' \
+    # No pipe into grep -q: under pipefail its early exit can fail head (SC2337).
+    [[ "$(head -1 "${DOWNLOAD_TMP}/${BIN_NAME}")" == '#!/usr/bin/env bash'* ]] \
         || die "Downloaded file doesn't look like bbb(missing shebang)."
 
     _step_call "Installing"

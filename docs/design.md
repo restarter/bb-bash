@@ -9,8 +9,8 @@ bb-bash is one executable script (`bbb` on disk). Dependencies: `curl`, `jq`. No
 The script is divided into clearly-labeled sections (line numbers shift over time — refer by label):
 
 1. **Usage docstring** — header comment doubles as inline help
-2. **Helpers** — `die`, `resolve_script_dir`, `require_args`, `require_numeric`, `require_pipeline_scan` (validates `BB_BASH_PIPELINE_SCAN` and publishes the `PIPELINE_SCAN` global — must be called as a plain statement in the caller's shell, never in a subshell), `urlencode`, `resolve_workspace_repo`, `batch_action`, and the `JQ_NORM` jq prelude that normalizes Bitbucket state vocabularies for every renderer. `resolve_script_dir` is defined here (not in the top-level guard) so tests can source bbb and exercise it directly; it anchors `.env` discovery to the real script directory by following symlinks portably (no `readlink -f`).
-3. **API helpers** — `api_get`, `api_get_paged`, `api_post` (GET/POST support `--soft`), `api_put`, `api_delete`
+2. **Helpers** — `die`, `resolve_script_dir`, `require_args`, `require_numeric`, `require_pipeline_scan` (validates `BB_BASH_PIPELINE_SCAN` and publishes the `PIPELINE_SCAN` global — must be called as a plain statement in the caller's shell, never in a subshell), `normalize_raw_endpoint` (the same plain-statement pattern: validates a raw endpoint and publishes `RAW_ENDPOINT`), `urlencode`, `resolve_workspace_repo`, `batch_action`, and the `JQ_NORM` jq prelude that normalizes Bitbucket state vocabularies for every renderer. `resolve_script_dir` is defined here (not in the top-level guard) so tests can source bbb and exercise it directly; it anchors `.env` discovery to the real script directory by following symlinks portably (no `readlink -f`).
+3. **API helpers** — `api_get`, `api_get_paged`, `api_post` (GET/POST support `--soft`), `api_put`, `api_delete`, and `api_get_to_file` (binary-safe GET into a file)
 4. **Commands** — `cmd_pr_*`, `cmd_pipeline_*`, `cmd_raw*` functions, plus the shared `pipelines_for_pr` / `pipeline_step_log` helpers they build on
 5. **`usage()`** — printed help text
 6. **`main()` router** — `case` dispatch for `pr <subcmd>`, `pipeline <subcmd>`, `raw`, `raw-post`
@@ -28,21 +28,28 @@ When `resolve_workspace_repo` runs at script start, it resolves `WORKSPACE` and 
 
 Each step short-circuits as soon as it produces a parseable URL.
 
+The env vars are a fallback, not an override: inside a checkout with a `bitbucket.org` or `ssh.bitbucket.org` remote they are ignored, for read and write commands alike. To target another repository from inside such a checkout, set `BB_BASH_REMOTE` or run outside it.
+
 ## URL parsing
 
 Two formats supported:
 
-- SSH: `git@bitbucket.org:workspace/repo.git` or `git@ssh.bitbucket.org:workspace/repo.git` (also as `ssh://git@<host>/workspace/repo.git`, without a port)
-- HTTPS: `https://[user@]bitbucket.org/workspace/repo.git`
+- SSH: `git@bitbucket.org:workspace/repo.git` or `git@ssh.bitbucket.org:workspace/repo.git` (also as `ssh://git@<host>[:PORT]/workspace/repo.git`)
+- HTTPS: `https://[user@]bitbucket.org[:PORT]/workspace/repo.git`
 
 Normalization order (per source URL):
 
 1. Strip trailing `/`
 2. Strip `.git` suffix
 3. Strip trailing `/` again (catches `.git/`)
-4. Drop everything up to and including `bitbucket.org[:/]`
+4. Drop everything up to and including `bitbucket.org[:/]`; for a scheme URL (`ssh://`, `https://`) with a numeric `:PORT`, drop everything up to and including `bitbucket.org:PORT/`
 5. `WORKSPACE` = first path segment; `REPO` = second path segment (additional path segments dropped)
 6. Validate both against `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`
+
+Ports:
+
+- Accepted, port stripped: `ssh://git@bitbucket.org:22/ws/repo.git`, `https://user@bitbucket.org:443/ws/repo.git`
+- scp form has no port: `git@bitbucket.org:12345/repo.git` is workspace `12345`; `git@bitbucket.org:22/ws/repo.git` is refused with a hint to use `ssh://`
 
 ## Host-match safety
 
@@ -58,7 +65,7 @@ The check `[[ "$url" =~ (^|@|/)(ssh\.)?bitbucket\.org[:/] ]]` uses anchored rege
 |---|---|---|
 | `.env` next to the real script (symlinks resolved via `resolve_script_dir`) | email/token (rarely changes) | Loaded first if file exists |
 | Shell env vars | Override for one-off invocations | Overrides `.env` |
-| `git remote` URLs (via `resolve_workspace_repo`) | Workspace/repo per cwd | Last resort, only if no env override |
+| `git remote` URLs (via `resolve_workspace_repo`) | Workspace/repo per cwd | Used whenever a Bitbucket remote is found (`BB_BASH_REMOTE` picks which); `BB_BASH_WORKSPACE` / `BB_BASH_REPO` are read only when none is |
 
 ## `--soft` mode
 
@@ -130,6 +137,8 @@ Two more verified facts: setting `draft` to the value it already holds returns 2
 ## Raw escape hatches: four verbs, not `--method=`
 
 `raw` (GET), `raw-post`, `raw-put` and `raw-delete` are separate commands rather than one `raw --method=<verb>`. The API helpers they wrap do not have a common shape: `api_put` returns a response body, while `api_delete` returns only an HTTP status code (`curl -o /dev/null -w "%{http_code}"`). A single `--method=` command would have to branch on the method internally to decide whether to pipe through `jq`, and would need a conditional argument count, since PUT takes a payload and DELETE does not. Separate verbs keep `require_args` exact per command and make the output difference visible in the help text instead of hiding it. A future PATCH would be added the same way.
+
+`raw --output=<file>` goes through `api_get_to_file`, because `api_get` captures the body with `$( )` and bash drops NUL bytes there. curl writes the bytes straight to a temp file next to the target (`mktemp "<file>.part.XXXXXX"`), and the file is published only after a successful status: without `--force` with `link` (link(2) fails if the name exists in any form, including a dangling symlink or a file that appeared during the download; two-operand `ln` would drop the file inside an existing directory), with `--force` with `mv -f` after refusing a directory. A directory created between that check and `mv -f` is an accepted limit (no portable exact-destination rename). Every failure path and an INT/TERM/HUP interrupt remove the temp file. The redirect rule is the same as `api_get`: `-L`, never `--location-trusted`. Every raw verb first runs `normalize_raw_endpoint`: a missing leading `/` is added, a full URL is refused, so credentials only ever go to `BASE_URL`.
 
 `raw-delete` **dies on HTTP >=400**, whereas `cmd_pr_delete_comment` prints `Failed to delete comment N (HTTP 404)` and exits `0`. Not an inconsistency to be flattened: `pr delete-comment` names a specific comment and can afford a friendly line, but the escape hatch has no domain context, and its callers — a shell script under `set -e`, or an agent reading the exit status rather than parsing stdout — need the failure in the exit code. (Whether `pr delete-comment` should also fail loudly is a separate question, deliberately left alone here.)
 

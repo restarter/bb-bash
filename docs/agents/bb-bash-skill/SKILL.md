@@ -52,7 +52,7 @@ For stacked work whose base branch merged, first inspect the PR and diff, then:
 bbb pr update <id> --destination=<branch>
 ```
 
-Confirm the new base before writing, then verify the destination and resulting diff with `pr show` and `pr diff`. For pipelines, start with `pr checks`; inspect a PR pipeline through `pr logs` or a known build through `pipeline log`. Never expose secrets found in logs.
+Confirm the new base before writing, then verify the destination and resulting diff with `pr show` and `pr diff`. To find every PR of a branch, use `bbb pr list --branch=<name> --state=all`; with no explicit `--state` only OPEN PRs are listed. For a description from a file use `bbb pr update <id> --description-file=<path>`; an empty `--description=` is refused and `--clear-description` clears on purpose. For pipelines, start with `pr checks`; inspect a PR pipeline through `pr logs` or a known build through `pipeline log`. Never expose secrets found in logs.
 
 ## Draft state
 
@@ -60,7 +60,7 @@ Draft is a flag, not a state: a draft PR is `state=OPEN` with `draft=true`, so `
 
 ## Raw API escape hatch
 
-Use `bbb raw`, `raw-post`, `raw-put`, or `raw-delete` only when no routed command covers the operation. Keep endpoints repository-relative, obtain authorization for writes, construct JSON safely, and read the result back. Never put credentials in endpoints, payloads, logs, or reports.
+Use `bbb raw`, `raw-post`, `raw-put`, or `raw-delete` only when no routed command covers the operation. Keep endpoints repository-relative, obtain authorization for writes, construct JSON safely, and read the result back. A missing leading `/` is added and full URLs are refused. For binary content (Downloads) use `bbb raw --output=<file> <endpoint>`; `--text` corrupts binary bytes. Never put credentials in endpoints, payloads, logs, or reports.
 
 ## Scope
 
