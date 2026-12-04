@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 - `bbb raw --output=<file> [--force]` writes the response bytes to a file, so binary downloads (Bitbucket Downloads) are saved intact instead of being corrupted by `--text`. The file appears only when the request succeeds, and an existing file is refused unless `--force` is given (bb-bash-9cb).
 - `bbb pr list --branch=<name>` lists the pull requests of one source branch; with no explicit `--state` only OPEN is shown and a note on stderr says so (bb-bash-9cb).
