@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-06
+
 ### Added
 - `bbb pr create --reviewers=<id>,...` opens a PR with its reviewers in one call (bb-bash-e6x).
 - `--reviewers=@default` (on `pr create` and `pr update`) adds the repository's effective default reviewers, without the PR author (bb-bash-e6x).
