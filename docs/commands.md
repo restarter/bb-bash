@@ -295,7 +295,7 @@ If the shared page safety limit is reached while more data remains, the command 
 - an account_id, `<n>:<uuid>` (or the legacy 24-hex form) - sent as `{account_id: ...}`;
 - `@default` - the repository's effective default reviewers (repository and project level, `GET /effective-default-reviewers`), without the PR author, whom Bitbucket refuses as a reviewer. It can be combined with ids.
 
-Any other value (a username, a nickname, a display name) is refused before anything is sent. Find ids with `bbb raw /pullrequests/<id>` (`.reviewers`) or `bbb raw /effective-default-reviewers`. The PR returned by the PUT is compared with the requested set and the command fails when they differ. An empty `--reviewers=` is refused; `--clear-reviewers` removes every reviewer on purpose.
+Any other value (a username, a nickname, a display name) is refused before anything is sent. Find ids with `bbb raw /pullrequests/<id>` (`.reviewers`) or `bbb raw /effective-default-reviewers`. Without `--title`, a reviewers change reads the PR once and resends its current title, as `--destination` does (the same GET gives the author for `@default`). The PR returned by the PUT is compared with the requested set and the command fails when they differ. An empty `--reviewers=` is refused; `--clear-reviewers` removes every reviewer on purpose.
 
 ```bash
 bbb pr update 42 --reviewers=@default

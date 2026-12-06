@@ -1157,13 +1157,23 @@ cmd_pr_update() {
     local payload="{}"
     [[ $title_set -eq 1 ]]    && payload=$(echo "$payload" | jq -c --arg t "$title" '. + {title: $t}')
     [[ $desc_set -eq 1 ]]     && payload=$(echo "$payload" | jq -c --arg d "$desc" '. + {description: $d}')
+    REVIEWERS_DEFAULT=0
+    [[ $reviewers_set -eq 1 && $reviewers_clear -eq 0 ]] && parse_reviewers "$reviewers"
+
+    # One GET of the PR serves both read-backs below: the title a destination or
+    # reviewers PUT must carry, and the author @default has to exclude.
+    local current_pr=""
+    if [[ $REVIEWERS_DEFAULT -eq 1 ]] \
+        || [[ $title_set -eq 0 && ( $dest_set -eq 1 || $reviewers_set -eq 1 ) ]]; then
+        current_pr=$(api_get "/pullrequests/${pr_id}")
+    fi
+
     if [[ $reviewers_set -eq 1 && $reviewers_clear -eq 0 ]]; then
-        parse_reviewers "$reviewers"
         want_reviewers="$REVIEWER_IDS"
         if [[ $REVIEWERS_DEFAULT -eq 1 ]]; then
             # The author is excluded from the defaults, so it has to be known.
             local author defaults
-            author=$(api_get "/pullrequests/${pr_id}" | jq -r '.author.uuid // empty')
+            author=$(jq -r '.author.uuid // empty' <<< "$current_pr")
             [[ -n "$author" ]] || die "could not read the author of PR #${pr_id}"
             defaults=$(default_reviewer_ids "$author")
             want_reviewers=$(jq -cn --argjson a "$want_reviewers" --argjson b "$defaults" '$a + $b | unique')
@@ -1176,23 +1186,25 @@ cmd_pr_update() {
     fi
 
     # Bitbucket rejects a destination-only PUT: the body must carry a title. So a
-    # retarget reads the current title back and resends it.
+    # retarget reads the current title back and resends it. A reviewers PUT does
+    # the same: unverified live whether Bitbucket needs it there, and one GET is
+    # cheaper than a 400 that leaves the reviewers unchanged.
     #
     # ONLY the title. PUT-ing the whole GET body would echo server-owned fields
     # (state, links, author, merge_commit) back at the API and invite a 400. The
     # fetch is conditional on purpose — plain --title/--description updates keep
     # working through the partial PUT above, with no extra round trip.
+    if [[ $title_set -eq 0 && ( $dest_set -eq 1 || $reviewers_set -eq 1 ) ]]; then
+        local current_title
+        # `// empty` is load-bearing: a bare `jq -r .title` on a missing or
+        # null field prints the literal string "null", which would then be
+        # written BACK as the title — the exact damage this read-back exists
+        # to prevent. Empty output plus the guard fails loudly instead.
+        current_title=$(jq -r '.title // empty' <<< "$current_pr")
+        [[ -n "$current_title" ]] || die "could not read the current title of PR #${pr_id}"
+        payload=$(echo "$payload" | jq -c --arg t "$current_title" '. + {title: $t}')
+    fi
     if [[ $dest_set -eq 1 ]]; then
-        if [[ $title_set -eq 0 ]]; then
-            local current_title
-            # `// empty` is load-bearing: a bare `jq -r .title` on a missing or
-            # null field prints the literal string "null", which would then be
-            # written BACK as the title — the exact damage this read-back exists
-            # to prevent. Empty output plus the guard fails loudly instead.
-            current_title=$(api_get "/pullrequests/${pr_id}" | jq -r '.title // empty')
-            [[ -n "$current_title" ]] || die "could not read the current title of PR #${pr_id}"
-            payload=$(echo "$payload" | jq -c --arg t "$current_title" '. + {title: $t}')
-        fi
         payload=$(echo "$payload" | jq -c --arg b "$dest" '. + {destination: {branch: {name: $b}}}')
     fi
 
