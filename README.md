@@ -127,9 +127,11 @@ bbb pr ready 42                          # mark ready for review
 
 bbb pr create main "Title" "Description"
 bbb pr create main "Title" "Desc" --draft   # open it as a draft
+bbb pr create main "Title" --reviewers=@default   # with the repo's default reviewers
 bbb pr update 42 --title="New title"
 bbb pr update 42 --description-file=desc.md   # fails on a missing/empty file; --clear-description clears
 bbb pr update 42 --destination=main       # retarget after the base PR merged
+bbb pr update 42 --reviewers=@default,<uuid>   # uuids / account_ids, full replacement
 bbb pr open 42                           # opens in browser
 
 bbb raw "/pullrequests"
@@ -175,7 +177,7 @@ Line numbers are real file line numbers, not diff line numbers.
 - **Bitbucket Cloud only** — no Bitbucket Server / Data Center.
 - **No pending / draft comments** — Bitbucket's "Start review" batching is web-UI only; the API publishes every comment immediately.
 - **`pr list --reviewer=<user>` not supported** — Bitbucket BBQL doesn't expose `reviewers.username` filtering. Workaround: pipe `bbb pr list` through `jq`. Tracked in `bb-bash-oja`.
-- **`pr update --reviewers=u1,u2` uses usernames** — Bitbucket has been deprecating usernames as stable identifiers. Migration to `account_id` / `uuid` tracked in `bb-bash-oja`.
+- **Reviewers are uuids or account_ids** — Bitbucket Cloud refuses usernames, so `--reviewers` takes a uuid, an `account_id` or `@default`, never a name.
 
 ## Authentication
 

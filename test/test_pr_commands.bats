@@ -470,20 +470,103 @@ teardown() {
     contains "$output" '*only one of*'
 }
 
-@test "pr update: reviewers payload uses username objects" {
-    stub_curl '{"id":5,"links":{"html":{"href":"http://x"}}}' 200
-    run cmd_pr_update 5 --reviewers=alice,bob
+# Bitbucket Cloud answers HTTP 400 "Malformed reviewers list" to any
+# {username: ...} object, so reviewers go out as {uuid} or {account_id} and the
+# PR the PUT returns is checked against the requested set.
+@test "pr update: a braced uuid is sent as a uuid object" {
+    stub_curl '{"id":5,"reviewers":[{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"}],"links":{"html":{"href":"u"}}}' 200
+    run cmd_pr_update 5 --reviewers={5e8575f3-88b1-4d98-af49-d69e85a82228}
     [ "$status" -eq 0 ]
-    contains "$(last_curl_call)" '*"username":"alice"*'
-    contains "$(last_curl_call)" '*"username":"bob"*'
+    contains "$(last_curl_call)" '*"reviewers":[{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"}]*'
+    not_contains "$(last_curl_call)" '*username*'
 }
 
-@test "pr update: reviewers filters empty entries from trailing comma" {
-    stub_curl '{"id":5,"links":{"html":{"href":"http://x"}}}' 200
-    run cmd_pr_update 5 --reviewers=alice,
+@test "pr update: a bare uuid gets its braces, an account id is sent as account_id" {
+    stub_curl '{"id":5,"reviewers":[{"uuid":"{14041a61-2707-40d7-923b-8a568062ad1f}","account_id":"x"},{"uuid":"{abc}","account_id":"557058:3bf2c235-fcdf-4cc4-819e-dbe2a427dcce"}],"links":{"html":{"href":"u"}}}' 200
+    run cmd_pr_update 5 --reviewers="14041A61-2707-40D7-923B-8A568062AD1F, 557058:3bf2c235-fcdf-4cc4-819e-dbe2a427dcce"
     [ "$status" -eq 0 ]
-    contains "$(last_curl_call)" '*"username":"alice"*'
-    not_contains "$(last_curl_call)" '*"username":""*'
+    contains "$(last_curl_call)" '*{"uuid":"{14041a61-2707-40d7-923b-8a568062ad1f}"}*'
+    contains "$(last_curl_call)" '*{"account_id":"557058:3bf2c235-fcdf-4cc4-819e-dbe2a427dcce"}*'
+}
+
+@test "pr update: a username is refused before anything is sent" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --reviewers=alice,5e8575f3-88b1-4d98-af49-d69e85a82228
+    [ "$status" -ne 0 ]
+    contains "$output" "*unrecognized reviewer: 'alice'*"
+    [ ! -s "$STUB_DIR/.calls" ]
+}
+
+@test "pr update: an empty --reviewers= is refused, --clear-reviewers sends []" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --reviewers=,
+    [ "$status" -ne 0 ]
+    contains "$output" '*--clear-reviewers*'
+    [ ! -s "$STUB_DIR/.calls" ]
+
+    stub_curl '{"id":5,"reviewers":[],"links":{"html":{"href":"u"}}}' 200
+    run cmd_pr_update 5 --clear-reviewers
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*"reviewers":[]*'
+}
+
+@test "pr update: --reviewers and --clear-reviewers together are refused" {
+    stub_curl '{}'
+    run cmd_pr_update 5 --reviewers=5e8575f3-88b1-4d98-af49-d69e85a82228 --clear-reviewers
+    [ "$status" -ne 0 ]
+    contains "$output" '*only one of --reviewers, --clear-reviewers*'
+}
+
+@test "pr update: fails loudly when the PR's reviewers differ from the request" {
+    stub_curl '{"id":5,"reviewers":[{"uuid":"{14041a61-2707-40d7-923b-8a568062ad1f}","display_name":"Other"}],"links":{"html":{"href":"u"}}}' 200
+    run cmd_pr_update 5 --reviewers=5e8575f3-88b1-4d98-af49-d69e85a82228
+    [ "$status" -ne 0 ]
+    contains "$output" '*not applied as requested*'
+    contains "$output" '*Other*'
+}
+
+@test "pr update: @default reads the author and the default reviewers, drops the author" {
+    stub_curl_seq 200 '{"id":5,"author":{"uuid":"{df81986e-1741-49e7-aec5-4c61d0cb323e}"}}' \
+                  200 '{"values":[{"user":{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"}},{"user":{"uuid":"{df81986e-1741-49e7-aec5-4c61d0cb323e}"}}]}' \
+                  200 '{"id":5,"reviewers":[{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"},{"uuid":"{14041a61-2707-40d7-923b-8a568062ad1f}"}],"links":{"html":{"href":"u"}}}'
+    run cmd_pr_update 5 --reviewers=@default,14041a61-2707-40d7-923b-8a568062ad1f
+    [ "$status" -eq 0 ]
+    contains "$(nth_curl_call 2)" '*/effective-default-reviewers*'
+    contains "$(nth_curl_call 3)" '*{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"}*'
+    contains "$(nth_curl_call 3)" '*{"uuid":"{14041a61-2707-40d7-923b-8a568062ad1f}"}*'
+    not_contains "$(nth_curl_call 3)" '*df81986e-1741-49e7-aec5-4c61d0cb323e*'
+}
+
+@test "pr create --reviewers: reviewers go in the POST and are checked" {
+    stub_git --branch=feature/x "origin=https://bitbucket.org/ws/repo.git"
+    stub_curl '{"id":7,"reviewers":[{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"}],"links":{"html":{"href":"https://x/7"}}}' 200
+    run cmd_pr_create main "Title" "Some description" --reviewers=5e8575f3-88b1-4d98-af49-d69e85a82228
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*"reviewers":[{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"}]*'
+    contains "$(last_curl_call)" '*"description":"Some description"*'
+    not_contains "$(last_curl_call)" '*--reviewers*'
+}
+
+@test "pr create --reviewers=@default: adds the defaults without the author after the POST" {
+    stub_git --branch=feature/x "origin=https://bitbucket.org/ws/repo.git"
+    stub_curl_seq 201 '{"id":7,"author":{"uuid":"{df81986e-1741-49e7-aec5-4c61d0cb323e}"},"reviewers":[],"links":{"html":{"href":"https://x/7"}}}' \
+                  200 '{"values":[{"user":{"uuid":"{df81986e-1741-49e7-aec5-4c61d0cb323e}"}},{"user":{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"}}]}' \
+                  200 '{"id":7,"reviewers":[{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}","display_name":"Artem"}],"links":{"html":{"href":"https://x/7"}}}'
+    run cmd_pr_create main "Title" --reviewers=@default
+    [ "$status" -eq 0 ]
+    not_contains "$(nth_curl_call 1)" '*reviewers*'
+    contains "$(nth_curl_call 3)" '*-X PUT*'
+    contains "$(nth_curl_call 3)" '*"reviewers":[{"uuid":"{5e8575f3-88b1-4d98-af49-d69e85a82228}"}]*'
+    contains "$output" '*PR #7 created*'
+    contains "$output" '*Reviewers: Artem*'
+}
+
+@test "pr create --reviewers: a username is refused before the PR is created" {
+    stub_git --branch=feature/x "origin=https://bitbucket.org/ws/repo.git"
+    stub_curl '{}'
+    run cmd_pr_create main "Title" --reviewers=alice
+    [ "$status" -ne 0 ]
+    [ ! -s "$STUB_DIR/.calls" ]
 }
 
 # --destination makes TWO calls (GET the title, then PUT), so these need

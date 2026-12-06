@@ -11,9 +11,9 @@
 # Usage (see usage() for the live list; this header summarizes):
 #   bbb pr list [--state=<s>] [--author=<u>] [--branch=<b>]
 #                                                 - List PRs (default: open; --branch filters by source branch)
-#   bbb pr create <target> <title> [desc] [--draft]
+#   bbb pr create <target> <title> [desc] [--draft] [--reviewers=<id>,...|@default]
 #                                                 - Create PR from current branch; --draft opens it as a draft
-#   bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]
+#   bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=<id>,...|@default | --clear-reviewers] [--destination=<branch>]
 #                                                 - Update PR metadata; --destination retargets the PR
 #   bbb pr show <id>                           - PR details + changed files
 #   bbb pr open <id>                           - Open PR in default browser
@@ -827,6 +827,87 @@ _agent_status_line_marked() {
     fi
 }
 
+# parse_reviewers <csv> — validate a --reviewers= value and publish
+# REVIEWER_IDS (a JSON array of {uuid} / {account_id} objects, deduplicated)
+# and REVIEWERS_DEFAULT (1 when the list names @default).
+#
+# MUST be called as a plain statement, never inside $( ): die() in a command
+# substitution kills only the subshell (see require_pipeline_scan).
+#
+# Bitbucket Cloud identifies a user only by uuid or account_id; a {username: ...}
+# object, whatever its value, is answered with HTTP 400 "Malformed reviewers
+# list". So a value that is neither is refused here rather than sent. A uuid
+# may come with or without its braces; Bitbucket wants them, so they are added.
+# Account ids are the current "<n>:<uuid>" form and the legacy 24-hex form.
+parse_reviewers() {
+    local csv="$1" ids="[]" item val
+    local hex8='[0-9a-fA-F]{8}' hex4='[0-9a-fA-F]{4}' hex12='[0-9a-fA-F]{12}'
+    local uuid_core="${hex8}-${hex4}-${hex4}-${hex4}-${hex12}"
+    # Regexes live in variables: bash 3.2 mis-parses some inline =~ patterns.
+    local uuid_re="^\\{?(${uuid_core})\\}?\$"
+    local acct_re="^[0-9]+:${uuid_core}\$"
+    local legacy_re='^[0-9a-fA-F]{24}$'
+    local items=()
+    IFS=',' read -r -a items <<< "$csv"
+    REVIEWERS_DEFAULT=0
+    if [[ ${#items[@]} -gt 0 ]]; then
+        for item in "${items[@]}"; do
+            # Trim surrounding whitespace ("a, b" is a natural way to type it).
+            val="${item#"${item%%[![:space:]]*}"}"
+            val="${val%"${val##*[![:space:]]}"}"
+            [[ -n "$val" ]] || continue
+            if [[ "$val" == "@default" ]]; then
+                REVIEWERS_DEFAULT=1
+            elif [[ "$val" =~ $uuid_re ]]; then
+                val=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+                ids=$(jq -c --arg v "{${val}}" '. + [{uuid: $v}]' <<< "$ids")
+            elif [[ "$val" =~ $acct_re || "$val" =~ $legacy_re ]]; then
+                ids=$(jq -c --arg v "$val" '. + [{account_id: $v}]' <<< "$ids")
+            else
+                die "unrecognized reviewer: '$val' - pass a uuid ({...}), an account_id (<n>:<uuid>) or @default; Bitbucket Cloud does not accept usernames. Ids are in: bbb raw /pullrequests/<id> (.reviewers) or bbb raw /effective-default-reviewers"
+            fi
+        done
+    fi
+    REVIEWER_IDS=$(jq -c 'unique' <<< "$ids")
+    [[ "$REVIEWER_IDS" != "[]" || $REVIEWERS_DEFAULT -eq 1 ]] \
+        || die "--reviewers names no reviewer (use --clear-reviewers to remove all reviewers on purpose)"
+}
+
+# default_reviewer_ids <author-uuid> — print the repository's effective default
+# reviewers (repository and project level, as the web UI applies them) as a
+# JSON array of {uuid} objects, without the PR author: Bitbucket refuses the
+# author as a reviewer. The API never adds default reviewers on its own.
+default_reviewer_ids() {
+    local author="$1"
+    api_get_paged "/effective-default-reviewers" \
+        | jq -c --arg a "$author" '
+            [.values[].user.uuid // empty
+             | select(ascii_downcase != ($a | ascii_downcase))
+             | {uuid: .}] | unique'
+}
+
+# verify_reviewers <wanted-json> <pr-json> — die unless the PR's reviewer set is
+# exactly the wanted one. Both directions are checked, so a reviewer Bitbucket
+# dropped and one it kept from before are both reported. A wanted entry matches
+# a reviewer by uuid (case-insensitive) or by account_id.
+#
+# MUST be called as a plain statement, never inside $( ).
+verify_reviewers() {
+    local want="$1" pr="$2"
+    if ! jq -e --argjson want "$want" '
+            def same($w): (($w.uuid // null) != null
+                           and ((.uuid // "") | ascii_downcase) == ($w.uuid | ascii_downcase))
+                          or (($w.account_id // null) != null and .account_id == $w.account_id);
+            (.reviewers // []) as $have
+            | ($want | all(. as $w | $have | any(same($w))))
+              and ($have | all(. as $h | $want | any(. as $w | $h | same($w))))
+        ' <<< "$pr" >/dev/null; then
+        local have
+        have=$(jq -r '[(.reviewers // [])[] | .display_name // .uuid] | join(", ") | if . == "" then "(none)" else . end' <<< "$pr")
+        die "reviewers were not applied as requested: asked $(jq -c '.' <<< "$want"), the PR has: $have"
+    fi
+}
+
 # --- Commands ---
 # pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]
 # Default --state=open preserves prior behavior.
@@ -920,12 +1001,15 @@ cmd_pr_create() {
     # An explicit array walk rather than "${*:-}": on bash 3.2 (macOS) an empty
     # array under `set -u` is an error even via [*], so the count is checked
     # first. Same shape as the `filters` array in cmd_pr_list.
-    local draft=0
+    # --reviewers=<list> is scanned out the same way.
+    local draft=0 reviewers="" reviewers_set=0
     local parts=()
     local a
     for a in "$@"; do
         if [[ "$a" == "--draft" ]]; then
             draft=1
+        elif [[ "$a" == --reviewers=* ]]; then
+            reviewers="${a#--reviewers=}"; reviewers_set=1
         else
             parts+=("$a")
         fi
@@ -950,6 +1034,13 @@ cmd_pr_create() {
         die "Source and target are the same branch: $source"
     fi
 
+    local want_reviewers="[]"
+    REVIEWERS_DEFAULT=0
+    if [[ $reviewers_set -eq 1 ]]; then
+        parse_reviewers "$reviewers"
+        want_reviewers="$REVIEWER_IDS"
+    fi
+
     local payload
     payload=$(jq -nc \
         --arg title "$title" \
@@ -964,34 +1055,65 @@ cmd_pr_create() {
     if [[ $draft -eq 1 ]]; then
         payload=$(echo "$payload" | jq -c '. + {draft: true}')
     fi
+    if [[ "$want_reviewers" != "[]" ]]; then
+        payload=$(echo "$payload" | jq -c --argjson r "$want_reviewers" '. + {reviewers: $r}')
+    fi
 
-    api_post "/pullrequests" "$payload" \
-        | jq -r '"PR #\(.id) created: \(.links.html.href)"'
+    local resp pr_id
+    resp=$(api_post "/pullrequests" "$payload")
+    pr_id=$(jq -r '.id // empty' <<< "$resp")
+    # Printed before any reviewer step: if that step fails, the PR still exists.
+    jq -r '"PR #\(.id) created: \(.links.html.href)"' <<< "$resp"
+    [[ $reviewers_set -eq 1 ]] || return 0
+
+    # @default is resolved after the POST: the default reviewers must exclude
+    # the author, and the token may lack the scope to read /user, so the author
+    # is taken from the created PR. Bitbucket's API never adds defaults itself.
+    if [[ $REVIEWERS_DEFAULT -eq 1 ]]; then
+        local author defaults
+        author=$(jq -r '.author.uuid // empty' <<< "$resp")
+        [[ -n "$author" && -n "$pr_id" ]] \
+            || die "PR #${pr_id} was created, but its author could not be read to apply @default reviewers"
+        defaults=$(default_reviewer_ids "$author")
+        want_reviewers=$(jq -cn --argjson a "$want_reviewers" --argjson b "$defaults" '$a + $b | unique')
+        if [[ "$want_reviewers" == "[]" ]]; then
+            echo "Note: @default resolved to no reviewers (none besides the author)" >&2
+            return 0
+        fi
+        # The title rides along: Bitbucket may refuse a PUT body without one.
+        local put
+        put=$(jq -nc --argjson r "$want_reviewers" --arg t "$title" '{title: $t, reviewers: $r}')
+        resp=$(api_put "/pullrequests/${pr_id}" "$put")
+    fi
+    verify_reviewers "$want_reviewers" "$resp"
+    echo "Reviewers: $(jq -r '[.reviewers[] | .display_name // .uuid] | join(", ")' <<< "$resp")"
 }
 
 # pr update <id> [--title=...] [--description=... | --description-file=<path> | --clear-description]
-#           [--reviewers=user1,user2] [--destination=<branch>]
+#           [--reviewers=<id>,... | --clear-reviewers] [--destination=<branch>]
 # Reviewers list is FULL replacement (Bitbucket API has no PATCH semantics).
-# Reviewers passed as Bitbucket usernames; the API has been deprecating
-# username as a stable identifier — tracked in bb-api-oja for UUID migration.
+# Reviewers are uuids or account_ids, or @default (see parse_reviewers); the
+# PR returned by the PUT is checked against the requested set (verify_reviewers).
 #
 # --destination retargets the PR. Stacked PRs need this: once the base PR
 # merges, its child still points at a branch that no longer receives commits.
 cmd_pr_update() {
-    require_args 1 $# "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]"
+    require_args 1 $# "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=<id>,...|@default | --clear-reviewers] [--destination=<branch>]"
     local pr_id="$1"
     require_numeric "PR id" "$pr_id"
     shift
     local title="" desc="" reviewers="" dest=""
     local title_set=0 desc_set=0 reviewers_set=0 dest_set=0
     local desc_file="" desc_file_set=0 desc_clear=0 desc_src=0
+    local reviewers_clear=0 rev_src=0 want_reviewers="[]"
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --title=*)        title="${1#--title=}"; title_set=1 ;;
             --description=*)       desc="${1#--description=}"; desc_set=1; desc_src=$((desc_src + 1)) ;;
             --description-file=*)  desc_file="${1#--description-file=}"; desc_file_set=1; desc_src=$((desc_src + 1)) ;;
             --clear-description)   desc_clear=1; desc_src=$((desc_src + 1)) ;;
-            --reviewers=*)    reviewers="${1#--reviewers=}"; reviewers_set=1 ;;
+            --reviewers=*)    reviewers="${1#--reviewers=}"; reviewers_set=1; rev_src=$((rev_src + 1)) ;;
+            --clear-reviewers) reviewers_clear=1; reviewers_set=1; rev_src=$((rev_src + 1)) ;;
             --destination=*)  dest="${1#--destination=}"; dest_set=1 ;;
             *)                die "Unknown flag: $1" ;;
         esac
@@ -999,6 +1121,8 @@ cmd_pr_update() {
     done
     [[ $desc_src -le 1 ]] \
         || die "pass only one of --description, --description-file, --clear-description"
+    [[ $rev_src -le 1 ]] \
+        || die "pass only one of --reviewers, --clear-reviewers"
     if [[ $desc_file_set -eq 1 ]]; then
         [[ -n "$desc_file" && -e "$desc_file" ]] \
             || die "--description-file not found: $desc_file"
@@ -1023,7 +1147,7 @@ cmd_pr_update() {
         desc_set=1
     fi
     [[ $title_set -eq 1 || $desc_set -eq 1 || $reviewers_set -eq 1 || $dest_set -eq 1 ]] \
-        || die "Nothing to update (pass --title, --description, --description-file, --clear-description, --reviewers, or --destination)"
+        || die "Nothing to update (pass --title, --description, --description-file, --clear-description, --reviewers, --clear-reviewers, or --destination)"
     # An empty --destination= is a caller mistake, not a "clear the field" request:
     # a PR always has a destination, so there is nothing to clear it to.
     [[ $dest_set -eq 0 || -n "$dest" ]] || die "--destination requires a branch name"
@@ -1033,10 +1157,22 @@ cmd_pr_update() {
     local payload="{}"
     [[ $title_set -eq 1 ]]    && payload=$(echo "$payload" | jq -c --arg t "$title" '. + {title: $t}')
     [[ $desc_set -eq 1 ]]     && payload=$(echo "$payload" | jq -c --arg d "$desc" '. + {description: $d}')
+    if [[ $reviewers_set -eq 1 && $reviewers_clear -eq 0 ]]; then
+        parse_reviewers "$reviewers"
+        want_reviewers="$REVIEWER_IDS"
+        if [[ $REVIEWERS_DEFAULT -eq 1 ]]; then
+            # The author is excluded from the defaults, so it has to be known.
+            local author defaults
+            author=$(api_get "/pullrequests/${pr_id}" | jq -r '.author.uuid // empty')
+            [[ -n "$author" ]] || die "could not read the author of PR #${pr_id}"
+            defaults=$(default_reviewer_ids "$author")
+            want_reviewers=$(jq -cn --argjson a "$want_reviewers" --argjson b "$defaults" '$a + $b | unique')
+            [[ "$want_reviewers" != "[]" ]] \
+                || die "@default resolved to no reviewers (the repository has no default reviewers besides the author)"
+        fi
+    fi
     if [[ $reviewers_set -eq 1 ]]; then
-        local arr
-        arr=$(echo "$reviewers" | jq -Rc 'split(",") | map(select(length > 0)) | map({username: .})')
-        payload=$(echo "$payload" | jq -c --argjson r "$arr" '. + {reviewers: $r}')
+        payload=$(echo "$payload" | jq -c --argjson r "$want_reviewers" '. + {reviewers: $r}')
     fi
 
     # Bitbucket rejects a destination-only PUT: the body must carry a title. So a
@@ -1060,8 +1196,10 @@ cmd_pr_update() {
         payload=$(echo "$payload" | jq -c --arg b "$dest" '. + {destination: {branch: {name: $b}}}')
     fi
 
-    api_put "/pullrequests/${pr_id}" "$payload" \
-        | jq -r '"PR #\(.id) updated: \(.links.html.href // "ok")"'
+    local resp
+    resp=$(api_put "/pullrequests/${pr_id}" "$payload")
+    [[ $reviewers_set -eq 0 ]] || verify_reviewers "$want_reviewers" "$resp"
+    jq -r '"PR #\(.id) updated: \(.links.html.href // "ok")"' <<< "$resp"
 }
 
 # render_diffstat <pr_id> [--totals]
@@ -1905,8 +2043,8 @@ command_help() {
     local key="$*"
     case "$key" in
         "pr list") echo "Usage: bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]" ;;
-        "pr create") echo 'Usage: bbb pr create <target_branch> "title" [description] [--draft]' ;;
-        "pr update") echo "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]" ;;
+        "pr create") echo 'Usage: bbb pr create <target_branch> "title" [description] [--draft] [--reviewers=<id>,...|@default]' ;;
+        "pr update") echo "Usage: bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=<id>,...|@default | --clear-reviewers] [--destination=<branch>]" ;;
         "pr show") echo "Usage: bbb pr show <id>" ;;
         "pr open") echo "Usage: bbb pr open <id>" ;;
         "pr diff") echo "Usage: bbb pr diff <id> [--stat]" ;;
@@ -1944,8 +2082,8 @@ usage() {
     echo ""
     echo "Usage:"
     echo "  bbb pr list [--state=open|merged|declined|superseded|all] [--author=<user>] [--branch=<name>]   List PRs"
-    echo "  bbb pr create <target> <title> [desc] [--draft]  Create PR from current branch (--draft: as a draft)"
-    echo "  bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]"
+    echo "  bbb pr create <target> <title> [desc] [--draft] [--reviewers=<id>,...|@default]  Create PR from current branch (--draft: as a draft; --reviewers: uuids, account_ids or @default)"
+    echo "  bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=<id>,...|@default | --clear-reviewers] [--destination=<branch>]"
     echo "                                               Update PR metadata (--destination retargets)"
     echo "  bbb pr show <id>                             PR details + changed files"
     echo "  bbb pr open <id>                             Open PR in default browser"
@@ -2010,7 +2148,7 @@ main() {
             shift
             case "$subcmd" in
                 list)           cmd_pr_list "$@" ;;
-                create)         require_args 2 $# "Usage: bbb pr create <target> <title> [description]"; cmd_pr_create "$@" ;;
+                create)         require_args 2 $# "Usage: bbb pr create <target> <title> [description] [--draft] [--reviewers=<id>,...|@default]"; cmd_pr_create "$@" ;;
                 update)         cmd_pr_update "$@" ;;
                 show)           require_args 1 $# "Usage: bbb pr show <id>"; cmd_pr_show "$1" ;;
                 open)           cmd_pr_open "$@" ;;

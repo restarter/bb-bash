@@ -28,13 +28,13 @@ All commands die with non-zero exit on API error (unless noted). Output is plain
 
 ## pr create
 
-**Synopsis:** `bbb pr create <target_branch> "title" [description] [--draft]`
+**Synopsis:** `bbb pr create <target_branch> "title" [description] [--draft] [--reviewers=<id>,...|@default]`
 
-**Description:** Create a PR from the current git branch to `<target_branch>`. `--draft` opens it as a draft (see `pr draft`).
+**Description:** Create a PR from the current git branch to `<target_branch>`. `--draft` opens it as a draft (see `pr draft`). `--reviewers=` names its reviewers in the same call, with the same values as `pr update --reviewers` below; the created PR is checked and the command fails when its reviewers differ from the request. With `@default` the PR is created first and the defaults are added by a second request, because the author has to be excluded and is known only from the created PR (the token usually lacks the scope to read `/user`); the `PR #N created` line is printed before that step, so a failure there leaves an existing PR without reviewers.
 
 **Required scopes:** `write:pullrequest:bitbucket`
 
-**Notes:** must be run from inside a git repo; source branch = current branch. `--draft` may appear anywhere after the title and is removed before the remaining arguments are joined into the description — so a description that is the single bare word `--draft` cannot be expressed, though one that merely contains the word is fine. The flag is not accepted in the target or title position; `bbb pr create main --draft` is rejected rather than creating a PR titled `--draft`.
+**Notes:** must be run from inside a git repo; source branch = current branch. `--draft` may appear anywhere after the title and is removed before the remaining arguments are joined into the description — so a description that is the single bare word `--draft` cannot be expressed, though one that merely contains the word is fine. `--reviewers=<list>` is scanned out the same way. The flags are not accepted in the target or title position; `bbb pr create main --draft` is rejected rather than creating a PR titled `--draft`.
 
 ---
 
@@ -279,7 +279,7 @@ If the shared page safety limit is reached while more data remains, the command 
 
 ## pr update
 
-**Synopsis:** `bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=u1,u2] [--destination=<branch>]`
+**Synopsis:** `bbb pr update <id> [--title=<t>] [--description=<d> | --description-file=<path> | --clear-description] [--reviewers=<id>,...|@default | --clear-reviewers] [--destination=<branch>]`
 
 **Description:** Update PR metadata via PUT.
 
@@ -287,7 +287,20 @@ If the shared page safety limit is reached while more data remains, the command 
 
 **Required scopes:** `write:pullrequest:bitbucket`
 
-**Important:** `--reviewers` performs **full replacement** (not append) — Bitbucket API has no PATCH semantics for the reviewers array. Existing reviewers not in the new list are removed. Reviewers passed as Bitbucket usernames (UUID migration tracked in bb-bash-oja).
+**Important:** `--reviewers` performs **full replacement** (not append) — Bitbucket API has no PATCH semantics for the reviewers array. Existing reviewers not in the new list are removed.
+
+**Reviewer values.** Bitbucket Cloud identifies a user only by uuid or account_id; any `{username: ...}` object is answered with HTTP 400 "Malformed reviewers list". Each comma-separated value is one of:
+
+- a uuid, with or without braces (`{5e8575f3-...}` or `5e8575f3-...`) - sent as `{uuid: "{...}"}`, braces added;
+- an account_id, `<n>:<uuid>` (or the legacy 24-hex form) - sent as `{account_id: ...}`;
+- `@default` - the repository's effective default reviewers (repository and project level, `GET /effective-default-reviewers`), without the PR author, whom Bitbucket refuses as a reviewer. It can be combined with ids.
+
+Any other value (a username, a nickname, a display name) is refused before anything is sent. Find ids with `bbb raw /pullrequests/<id>` (`.reviewers`) or `bbb raw /effective-default-reviewers`. The PR returned by the PUT is compared with the requested set and the command fails when they differ. An empty `--reviewers=` is refused; `--clear-reviewers` removes every reviewer on purpose.
+
+```bash
+bbb pr update 42 --reviewers=@default
+bbb pr update 42 --reviewers='{5e8575f3-88b1-4d98-af49-d69e85a82228},712020:f76725e0-37c0-45aa-bacb-c40e48df69ae'
+```
 
 **`--destination` retargets the PR** — the fix for stacked PRs. When PR #2 targets PR #1's branch and PR #1 merges into `main`, PR #2 must be pointed at `main` or it merges into a branch that no longer receives commits. Retargeting also shrinks `pr diff` back to the branch delta instead of replaying the merged base.
 

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `bbb pr create --reviewers=<id>,...` opens a PR with its reviewers in one call (bb-bash-e6x).
+- `--reviewers=@default` (on `pr create` and `pr update`) adds the repository's effective default reviewers, without the PR author (bb-bash-e6x).
+- `bbb pr update --clear-reviewers` removes every reviewer on purpose (bb-bash-e6x).
+
+### Fixed
+- `bbb pr update --reviewers` always failed with HTTP 400 "Malformed reviewers list": it sent every value as a username, which Bitbucket Cloud refuses. Reviewers are now sent as `uuid` (braces added when missing) or `account_id`; any other value is refused before anything is sent, and the command fails when the PR's reviewers differ from the request (bb-bash-e6x).
+
+### Changed
+- **Breaking:** `--reviewers` no longer takes usernames (they never worked against Bitbucket Cloud), and an empty `--reviewers=` is refused instead of clearing the reviewers; use `--clear-reviewers` (bb-bash-e6x).
+
 ## [0.4.0] - 2026-12-04
 
 ### Added
