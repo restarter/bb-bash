@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
 ### Added
 - `bbb pr resolve <pr_id> <comment_id>` and `bbb pr unresolve <pr_id> <comment_id>` resolve and reopen a comment thread. Both exit non-zero on failure (bb-bash-7qa).
 - `bbb pr comments` marks the top-level comment of a resolved thread with `[resolved]` (bb-bash-7qa).
