@@ -36,6 +36,8 @@
 #   bbb pr edit-comment <pr_id> <comment_id> <text>
 #                                                 - Edit a comment
 #   bbb pr delete-comment <pr_id> <comment_id> - Delete a comment
+#   bbb pr resolve <pr_id> <comment_id>        - Resolve a comment thread
+#   bbb pr unresolve <pr_id> <comment_id>      - Reopen a resolved comment thread
 #   bbb pipeline log <build#> [--step=N]       - Pipeline step log by build number
 #   bbb raw [--text | --output=<file> [--force]] <endpoint>
 #                                                 - Raw API call (GET; --text skips jq, --output writes bytes to a file)
@@ -1615,6 +1617,7 @@ cmd_pr_comments() {
         | "[#\(.id)] [\(.created_on[:16])] \(.user.display_name)" +
           (if .inline then " @ \(.inline.path):\(.inline.to // .inline.from)" else "" end) +
           (if .parent then " (reply to #\(.parent.id))" else "" end) +
+          (if .resolution then " [resolved]" else "" end) +
           ":\n\(.content.raw)\n---"'
 }
 
@@ -1802,6 +1805,35 @@ cmd_pr_delete_comment() {
     else
         echo "Failed to delete comment ${comment_id} (HTTP ${status})"
     fi
+}
+
+# Resolve / reopen a comment thread. Only a top-level comment carries a
+# resolution: Bitbucket answers 403 for a reply. Both commands exit non-zero on
+# failure, so a script never takes an open thread for a closed one.
+cmd_pr_resolve() {
+    local pr_id="$1"
+    local comment_id="$2"
+    require_numeric "PR id" "$pr_id"
+    require_numeric "Comment id" "$comment_id"
+    api_post "/pullrequests/${pr_id}/comments/${comment_id}/resolve" '{}' >/dev/null
+    echo "Comment ${comment_id} resolved"
+}
+
+# DELETE returns only a status (see api_delete), so the documented failure codes
+# are spelled out here instead of coming from a response body.
+cmd_pr_unresolve() {
+    local pr_id="$1"
+    local comment_id="$2"
+    require_numeric "PR id" "$pr_id"
+    require_numeric "Comment id" "$comment_id"
+    local status
+    status=$(api_delete "/pullrequests/${pr_id}/comments/${comment_id}/resolve")
+    case "$status" in
+        200|204) echo "Comment ${comment_id} reopened" ;;
+        403) die "Cannot reopen comment ${comment_id} (HTTP 403): no access to the PR, or the comment is a reply (use the thread's top-level comment)" ;;
+        404) die "Cannot reopen comment ${comment_id} (HTTP 404): it is not resolved, or no such PR or comment" ;;
+        *)   die "Failed to reopen comment ${comment_id} (HTTP ${status})" ;;
+    esac
 }
 
 cmd_raw() {
@@ -2075,6 +2107,8 @@ command_help() {
         "pr reply") echo "Usage: bbb pr reply <pr_id> <comment_id> <text>" ;;
         "pr edit-comment") echo "Usage: bbb pr edit-comment <pr_id> <comment_id> <text>" ;;
         "pr delete-comment") echo "Usage: bbb pr delete-comment <pr_id> <comment_id>" ;;
+        "pr resolve") echo "Usage: bbb pr resolve <pr_id> <comment_id>" ;;
+        "pr unresolve") echo "Usage: bbb pr unresolve <pr_id> <comment_id>" ;;
         "pipeline log") echo "Usage: bbb pipeline log <build#> [--step=N]" ;;
         raw) echo "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>" ;;
         raw-post) echo "Usage: bbb raw-post <endpoint> <json>" ;;
@@ -2115,6 +2149,8 @@ usage() {
     echo "  bbb pr reply <pr_id> <comment_id> <text>   Reply to a comment"
     echo "  bbb pr edit-comment <pr_id> <comment_id> <text>  Edit a comment"
     echo "  bbb pr delete-comment <pr_id> <comment_id>   Delete a comment"
+    echo "  bbb pr resolve <pr_id> <comment_id>          Resolve a comment thread"
+    echo "  bbb pr unresolve <pr_id> <comment_id>        Reopen a resolved comment thread"
     echo "  bbb pipeline log <build#> [--step=N]         Pipeline step log by build number"
     echo "  bbb raw [--text | --output=<file> [--force]] <endpoint>"
     echo "                                                  Raw GET  (--text skips jq, e.g. for logs; --output saves bytes)"
@@ -2180,6 +2216,8 @@ main() {
                 reply)          require_args 3 $# "Usage: bbb pr reply <pr_id> <comment_id> <text>"; cmd_pr_reply "$@" ;;
                 edit-comment)   require_args 3 $# "Usage: bbb pr edit-comment <pr_id> <comment_id> <text>"; cmd_pr_edit_comment "$@" ;;
                 delete-comment) require_args 2 $# "Usage: bbb pr delete-comment <pr_id> <comment_id>"; cmd_pr_delete_comment "$1" "$2" ;;
+                resolve)        require_args 2 $# "Usage: bbb pr resolve <pr_id> <comment_id>"; cmd_pr_resolve "$1" "$2" ;;
+                unresolve)      require_args 2 $# "Usage: bbb pr unresolve <pr_id> <comment_id>"; cmd_pr_unresolve "$1" "$2" ;;
                 *)              usage; exit 1 ;;
             esac
             ;;

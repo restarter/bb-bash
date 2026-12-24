@@ -130,7 +130,7 @@ Pipelines are matched **client-side**. PR-triggered pipelines carry `target.sour
 
 **Synopsis:** `bbb pr comments <id>`
 
-**Description:** List all comments (general + inline + replies), following every page and excluding deleted comments. Results are sorted globally from newest to oldest: the first comment printed is the newest and each following comment is older.
+**Description:** List all comments (general + inline + replies), following every page and excluding deleted comments. Results are sorted globally from newest to oldest: the first comment printed is the newest and each following comment is older. A resolved thread has `[resolved]` in the header line of its top-level comment; its replies are not marked.
 
 If the shared page safety limit is reached while more data remains, the command prints an explicit warning instead of silently presenting a partial history as complete.
 
@@ -187,6 +187,30 @@ If the shared page safety limit is reached while more data remains, the command 
 **Description:** Delete a comment. Use for cleaning up mistakes.
 
 **Required scopes:** `write:pullrequest:bitbucket`
+
+---
+
+## pr resolve
+
+**Synopsis:** `bbb pr resolve <pr_id> <comment_id>`
+
+**Description:** Resolve a comment thread. `<comment_id>` is the thread's top-level comment; Bitbucket refuses a reply with HTTP 403. Exits non-zero on failure, including HTTP 409 when the thread is already resolved. `pr comments` shows the result as `[resolved]`.
+
+**Required scopes:** `read:pullrequest:bitbucket` (as listed in the Bitbucket API specification)
+
+**Example:** `bbb pr resolve 42 753926626`
+
+---
+
+## pr unresolve
+
+**Synopsis:** `bbb pr unresolve <pr_id> <comment_id>`
+
+**Description:** Reopen a resolved comment thread (`DELETE` on the same endpoint). Exits non-zero on failure. HTTP 404 means the thread is not resolved, or the PR or comment does not exist; Bitbucket does not distinguish them.
+
+**Required scopes:** `read:pullrequest:bitbucket` (as listed in the Bitbucket API specification)
+
+**Example:** `bbb pr unresolve 42 753926626`
 
 ---
 

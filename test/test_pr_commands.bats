@@ -704,6 +704,84 @@ teardown() {
     done
 }
 
+@test "pr comments: marks only resolved threads" {
+    stub_curl '{"values":[{"id":1,"created_on":"2026-08-20T10:00:00+00:00","user":{"display_name":"A"},"content":{"raw":"done"},"inline":{"path":"x.ts","to":3},"resolution":{"type":"comment_resolution"}},{"id":2,"created_on":"2026-08-21T10:00:00+00:00","user":{"display_name":"B"},"content":{"raw":"open"},"resolution":null},{"id":3,"created_on":"2026-08-22T10:00:00+00:00","user":{"display_name":"C"},"content":{"raw":"plain"}}]}' 200
+    run cmd_pr_comments 7
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | grep -qxF '[#1] [2026-08-20T10:00] A @ x.ts:3 [resolved]:'
+    printf '%s\n' "$output" | grep -qxF '[#2] [2026-08-21T10:00] B:'
+    printf '%s\n' "$output" | grep -qxF '[#3] [2026-08-22T10:00] C:'
+}
+
+@test "pr resolve: POSTs to the resolve endpoint" {
+    stub_curl '{"type":"comment_resolution"}' 200
+    run cmd_pr_resolve 7 99
+    [ "$status" -eq 0 ]
+    [ "$output" = "Comment 99 resolved" ]
+    contains "$(last_curl_call)" '*-X POST*-d {}*/pullrequests/7/comments/99/resolve'
+}
+
+@test "pr resolve: an already resolved thread fails with Bitbucket's reason" {
+    stub_curl '{"error":{"message":"already resolved"}}' 409
+    run cmd_pr_resolve 7 99
+    [ "$status" -ne 0 ]
+    contains "$output" '*HTTP 409*already resolved*'
+    not_contains "$output" '*Comment 99 resolved*'
+}
+
+@test "pr unresolve: sends DELETE to the resolve endpoint" {
+    stub_curl_code 204
+    run cmd_pr_unresolve 7 99
+    [ "$status" -eq 0 ]
+    [ "$output" = "Comment 99 reopened" ]
+    contains "$(last_curl_call)" '*-X DELETE*/pullrequests/7/comments/99/resolve'
+}
+
+@test "pr unresolve: every failure code exits non-zero with its reason" {
+    stub_curl_code 404
+    run cmd_pr_unresolve 7 99
+    [ "$status" -ne 0 ]
+    contains "$output" '*HTTP 404*not resolved*'
+    stub_curl_code 403
+    run cmd_pr_unresolve 7 99
+    [ "$status" -ne 0 ]
+    contains "$output" '*HTTP 403*top-level*'
+    stub_curl_code 500
+    run cmd_pr_unresolve 7 99
+    [ "$status" -ne 0 ]
+    contains "$output" '*HTTP 500*'
+}
+
+@test "pr resolve / unresolve: non-numeric ids are refused before any request" {
+    stub_curl '{}' 200
+    local cmd
+    for cmd in cmd_pr_resolve cmd_pr_unresolve; do
+        run "$cmd" 7 "../99"
+        [ "$status" -ne 0 ]
+        run "$cmd" "x" 99
+        [ "$status" -ne 0 ]
+    done
+    [ -z "$(last_curl_call)" ]
+}
+
+@test "pr resolve / unresolve: routed, and a missing comment id prints usage" {
+    export BB_BASH_WORKSPACE=testws BB_BASH_REPO=testrepo
+    stub_curl '{}' 200
+    run "$BB_BASH_SCRIPT" pr resolve 7 99
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*-X POST*/comments/99/resolve'
+    stub_curl_code 204
+    run "$BB_BASH_SCRIPT" pr unresolve 7 99
+    [ "$status" -eq 0 ]
+    contains "$(last_curl_call)" '*-X DELETE*/comments/99/resolve'
+    run "$BB_BASH_SCRIPT" pr resolve 7
+    [ "$status" -ne 0 ]
+    contains "$output" '*Usage: bbb pr resolve*'
+    run "$BB_BASH_SCRIPT" pr unresolve 7
+    [ "$status" -ne 0 ]
+    contains "$output" '*Usage: bbb pr unresolve*'
+}
+
 @test "pagination: refuses an off-repository next URL before sending credentials" {
     stub_curl_seq \
         200 '{"values":[{"id":1}],"next":"https://attacker.example/steal"}'

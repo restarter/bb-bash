@@ -114,6 +114,8 @@ bbb pr inline --old 42 src/auth.ts 10 "this was important"
 bbb pr reply 42 753926626 "Good point, fixed"
 bbb pr edit-comment 42 753926626 "Updated text"
 bbb pr delete-comment 42 753926626
+bbb pr resolve 42 753926626              # resolve the thread (top-level comment id)
+bbb pr unresolve 42 753926626            # reopen it
 
 bbb pr approve 42                        # single
 bbb pr approve 42 43 44                  # batch
