@@ -10,8 +10,8 @@ The script is divided into clearly-labeled sections (line numbers shift over tim
 
 1. **Usage docstring** — header comment doubles as inline help
 2. **Helpers** — `die`, `resolve_script_dir`, `require_args`, `require_numeric`, `require_pipeline_scan` (validates `BB_BASH_PIPELINE_SCAN` and publishes the `PIPELINE_SCAN` global — must be called as a plain statement in the caller's shell, never in a subshell), `normalize_raw_endpoint` (the same plain-statement pattern: validates a raw endpoint and publishes `RAW_ENDPOINT`), `parse_reviewers` (same pattern: validates a `--reviewers=` list and publishes `REVIEWER_IDS` / `REVIEWERS_DEFAULT`), `default_reviewer_ids`, `verify_reviewers` (plain statement: dies unless the returned PR carries exactly the requested reviewers), `urlencode`, `resolve_workspace_repo`, `batch_action`, and the `JQ_NORM` jq prelude that normalizes Bitbucket state vocabularies for every renderer. `resolve_script_dir` is defined here (not in the top-level guard) so tests can source bbb and exercise it directly; it anchors `.env` discovery to the real script directory by following symlinks portably (no `readlink -f`).
-3. **API helpers** — `api_get`, `api_get_paged`, `api_post` (GET/POST support `--soft`), `api_put`, `api_delete`, and `api_get_to_file` (binary-safe GET into a file)
-4. **Commands** — `cmd_pr_*`, `cmd_pipeline_*`, `cmd_raw*` functions, plus the shared `pipelines_for_pr` / `pipeline_step_log` helpers they build on
+3. **API helpers** — `api_get`, `api_get_paged`, `api_post` (GET/POST support `--soft`), `api_put`, `api_delete`, `api_post_once` (one POST whose status and curl exit reach the caller), and `api_get_to_file` (binary-safe GET into a file)
+4. **Commands** — `cmd_pr_*`, `cmd_pipeline_*`, `cmd_raw*` functions, plus the shared `pipelines_for_pr` / `find_pipeline` / `pipeline_step_log` helpers they build on
 5. **`usage()`** — printed help text
 6. **`main()` router** — `case` dispatch for `pr <subcmd>`, `pipeline <subcmd>`, `raw`, `raw-post`
 7. **Top-level guard** — `[[ "${BASH_SOURCE[0]}" == "${0}" ]]` so the script can be sourced by tests as a library; imperative setup (resolve, BASE_URL, AUTH, main "$@") runs only on direct invocation
@@ -105,6 +105,12 @@ else
     # real HTTP error: parse the body
 fi
 ```
+
+## Writes that must not repeat
+
+`pipeline run` starts a real run per request, so its POST goes through `api_post_once`, which returns the body, the HTTP status and curl's exit status instead of dying. The caller needs all three to separate "refused, nothing started" (4xx, or no connection at all) from "unknown, it may have started" (timeout, 408, 5xx, or a 2xx without a build number). `api_post` cannot express that: it reports both as one error message. Neither the helper nor the command retries, and the helper passes `--retry 0` because a `retry` line in the user's `~/.curlrc` would otherwise make curl repeat the POST by itself.
+
+The run is then read back and compared with the request. A mismatch still prints `build=<n>`, because the run exists and the caller may have to act on it, but exits non-zero.
 
 ## Collection pagination
 

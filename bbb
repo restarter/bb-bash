@@ -38,6 +38,11 @@
 #   bbb pr delete-comment <pr_id> <comment_id> - Delete a comment
 #   bbb pr resolve <pr_id> <comment_id>        - Resolve a comment thread
 #   bbb pr unresolve <pr_id> <comment_id>      - Reopen a resolved comment thread
+#   bbb pipeline run <name> [--branch=<branch>] [--commit=<sha>] [--var=KEY=VALUE ...] [--dry-run]
+#                                                 - Start one custom: pipeline (default branch: dev)
+#   bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]
+#                                                 - Recent pipelines, newest first
+#   bbb pipeline show <build#>                 - Pipeline state, steps and durations
 #   bbb pipeline log <build#> [--step=N]       - Pipeline step log by build number
 #   bbb raw [--text | --output=<file> [--force]] <endpoint>
 #                                                 - Raw API call (GET; --text skips jq, --output writes bytes to a file)
@@ -221,6 +226,17 @@ JQ_NORM='def norm(s):
      PAUSED: "stopped"}
     [$st | ascii_upcase] // ($st | ascii_downcase);
 def pstate: norm(.state.result.name // .state.name);'
+
+# Accessors for a pipeline object, shared by the pipeline renderers; used after
+# JQ_NORM. A PR-triggered run has target.source and no ref_name.
+JQ_PIPELINE='
+def pname: "\(.target.selector.pattern // "-") (\(.target.selector.type // "?"))";
+def pbranch: .target.ref_name // .target.source // "?";
+def epoch: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
+def duration(a; b):
+  if a == null then "not started" elif b == null then "not finished"
+  else (try ((b | epoch) - (a | epoch) | "\(. / 60 | floor)m \(. % 60)s") catch "?") end;
+'
 
 # require_pipeline_scan — validate BB_BASH_PIPELINE_SCAN and publish PIPELINE_SCAN.
 #
@@ -466,6 +482,21 @@ api_post() {
         die "API error (HTTP $http_code): ${msg:-$body}"
     fi
     echo "$body"
+}
+
+# api_post_once <endpoint> <data> — one POST that must never be repeated.
+# Prints the body, a newline and the HTTP status, and returns curl's own exit
+# status; never dies. For a write with a side effect per call, where the caller
+# has to tell "refused" from "unknown": api_post folds the status and the
+# transport error into one message. No retry here or in any caller, and
+# --retry 0 is not redundant: a "retry" line in the user's ~/.curlrc makes curl
+# itself repeat the POST after a timeout or a 5xx.
+api_post_once() {
+    curl -s -w "\n%{http_code}" --retry 0 --max-time 60 -u "${AUTH}" \
+        -X POST \
+        -H "Content-Type: application/json" \
+        -d "$2" \
+        "${BASE_URL}$1"
 }
 
 # api_put [--soft] <endpoint> <data>
@@ -1532,30 +1563,29 @@ parse_step_flag() {
     done
 }
 
-# pipeline log <build#> [--step=N] — print a pipeline step's log.
-cmd_pipeline_log() {
-    require_args 1 $# "Usage: bbb pipeline log <build#> [--step=N]"
-    local build="$1"
-    shift
-    require_numeric "build number" "$build"
-
+# find_pipeline <build#> — look a pipeline up by build number and publish its
+# JSON in PIPELINE_JSON. Plain statement only, never in a subshell: it dies when
+# the pipeline is not found (see require_pipeline_scan).
+find_pipeline() {
+    # 10#: --argjson compares numbers, and 007 must not be read as octal.
+    local build=$((10#$1))
     require_pipeline_scan
-    parse_step_flag "$@"
 
     # /pipelines/{pipeline_uuid} is what the API documents; build numbers work
     # in practice but are not guaranteed, so fall back to scanning the list.
     # Either way VERIFY the build number came back as asked — this endpoint's
     # handling of input it doesn't understand is exactly what the pr checks bug
     # was about, so its answer is checked rather than trusted.
-    local uuid="" body
+    local body
+    PIPELINE_JSON=""
     if body=$(api_get --soft "/pipelines/${build}"); then
         # 2>/dev/null: on a 200 with a non-JSON body, let our die carry the
         # message rather than leaking jq's raw parse error above it.
-        uuid=$(echo "$body" | jq -r --argjson b "$build" \
-            'select(.build_number == $b) | .uuid // empty' 2>/dev/null) \
+        PIPELINE_JSON=$(echo "$body" | jq -c --argjson b "$build" \
+            'select(.build_number == $b and .uuid != null)' 2>/dev/null) \
             || die "unexpected (non-JSON) response from /pipelines/${build}"
     fi
-    if [[ -z "$uuid" ]]; then
+    if [[ -z "$PIPELINE_JSON" ]]; then
         # --soft so we can surface the API's own message rather than a bare
         # exit. Don't assert a cause we haven't established: a 403 does mean a
         # missing scope, but a 500/429/malformed body must not be reported as
@@ -1565,14 +1595,198 @@ cmd_pipeline_log() {
             msg=$(echo "$body" | jq -r '.error.message // empty' 2>/dev/null)
             die "Pipelines unavailable: ${msg:-the token may lack read:pipeline scope}"
         fi
-        # 2>/dev/null: a non-JSON 200 leaves uuid empty and falls through to the
-        # "not found" die below, without a raw jq parse error on the way.
-        uuid=$(echo "$body" | jq -r --argjson b "$build" '
-            [ .values[]? | select(.build_number == $b) ][0].uuid // empty' 2>/dev/null)
+        # A non-JSON 200 leaves this empty and falls through to the "not found"
+        # die below, without a raw jq parse error on the way.
+        PIPELINE_JSON=$(echo "$body" | jq -c --argjson b "$build" '
+            [ .values[]? | select(.build_number == $b and .uuid != null) ][0] // empty' 2>/dev/null) || true
     fi
-    [[ -n "$uuid" ]] || die "Pipeline #${build} not found (scanned the ${PIPELINE_SCAN} most recent — raise BB_BASH_PIPELINE_SCAN, max 100)"
+    [[ -n "$PIPELINE_JSON" ]] || die "Pipeline #${build} not found (scanned the ${PIPELINE_SCAN} most recent — raise BB_BASH_PIPELINE_SCAN, max 100)"
+}
 
-    pipeline_step_log "$uuid" "pipeline #${build}" "$STEP_N"
+# pipeline log <build#> [--step=N] — print a pipeline step's log.
+cmd_pipeline_log() {
+    require_args 1 $# "Usage: bbb pipeline log <build#> [--step=N]"
+    local build="$1"
+    shift
+    require_numeric "build number" "$build"
+    parse_step_flag "$@"
+    find_pipeline "$build"
+
+    pipeline_step_log "$(echo "$PIPELINE_JSON" | jq -r '.uuid')" "pipeline #${build}" "$STEP_N"
+}
+
+# pipeline show <build#> — state, target, steps and durations.
+# Step numbers are the ones `pipeline log --step=N` takes.
+cmd_pipeline_show() {
+    [[ $# -eq 1 ]] || die "Usage: bbb pipeline show <build#>"
+    local build="$1"
+    require_numeric "build number" "$build"
+    find_pipeline "$build"
+
+    local steps
+    steps=$(api_get_paged "/pipelines/$(urlencode "$(echo "$PIPELINE_JSON" | jq -r '.uuid')")/steps/?pagelen=100")
+    echo "$PIPELINE_JSON" | jq -r --arg url "https://bitbucket.org/${WORKSPACE}/${REPO}/pipelines/results/" \
+        "$JQ_NORM$JQ_PIPELINE"'
+        "Pipeline #\(.build_number) [\(pstate)]",
+        "Name:     \(pname)",
+        "Branch:   \(pbranch)",
+        "Commit:   \(.target.commit.hash // "?")",
+        "Creator:  \(.creator.display_name // "?")",
+        "Created:  \(.created_on // "?")",
+        "Duration: \(duration(.created_on; .completed_on))",
+        "URL:      \($url)\(.build_number)",
+        "",
+        "Steps:"'
+    echo "$steps" | jq -r "$JQ_NORM$JQ_PIPELINE"'
+        if (.values | length) == 0 then "  (no steps)"
+        else .values | to_entries[]
+            | "  \(.key + 1). [\(.value | pstate)] \(.value.name // "(unnamed)") - \(.value | duration(.started_on; .completed_on))"
+        end'
+}
+
+# pipeline list [--branch=] [--name=] [--limit=] — recent pipelines, newest first.
+# Filtered client-side for the reason given at pipelines_for_pr. A bounded view:
+# with a filter it looks through the 100 most recent pipelines and says so when
+# older ones could still match.
+cmd_pipeline_list() {
+    local branch="" name="" limit=20 scan
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --branch=|--name=|--limit=) die "$1 requires a value" ;;
+            --branch=*) branch="${1#--branch=}" ;;
+            --name=*)   name="${1#--name=}" ;;
+            --limit=*)  limit="${1#--limit=}" ;;
+            *)          die "Unknown argument: $1 (options take the --opt=value form)" ;;
+        esac
+        shift
+    done
+    [[ "$limit" =~ ^[0-9]{1,3}$ ]] || die "--limit must be 1-100, got: $limit"
+    limit=$((10#$limit))
+    [[ "$limit" -ge 1 && "$limit" -le 100 ]] || die "--limit must be 1-100, got: $limit"
+    scan="$limit"
+    if [[ -n "$branch$name" ]]; then scan=100; fi
+
+    local body
+    body=$(api_get "/pipelines/?sort=-created_on&pagelen=${scan}")
+    echo "$body" | jq -r --arg branch "$branch" --arg name "$name" \
+        --argjson limit "$limit" --argjson scan "$scan" "$JQ_NORM$JQ_PIPELINE"'
+        (.values // []) as $all
+        | [ $all[]
+            | select($name == "" or .target.selector.pattern == $name)
+            | select($branch == "" or .target.source == $branch
+                or (.target.ref_name == $branch and (.target.ref_type // "branch" | ascii_downcase) != "tag")) ]
+        | sort_by(.created_on // "") | reverse
+        | (if length == 0 then "No pipelines found." else
+            .[:$limit][]
+            | "#\(.build_number) [\(pstate)] \((.created_on // "?")[:16]) - \(pname) on \(pbranch) @ \((.target.commit.hash // "?")[:7]) by \(.creator.display_name // "?")"
+           end),
+          (if ($branch + $name) != "" and length < $limit and ($all | length) >= $scan
+           then "(only the \($scan) most recent pipelines were searched)" else empty end)'
+}
+
+# pipeline run <name> [--branch=] [--commit=] [--var=KEY=VALUE ...] [--dry-run]
+# Start ONE custom: pipeline, read it back, and end stdout with build=<n>.
+#
+# A second POST is a second run, so nothing here retries, and every failure says
+# which of three cases it is: refused (nothing started), unknown (it may have
+# started), or started but not what was asked. In the last case build=<n> is
+# still printed, because that run exists, and the exit status is non-zero.
+cmd_pipeline_run() {
+    local usage_line="Usage: bbb pipeline run <name> [--branch=<branch>] [--commit=<sha>] [--var=KEY=VALUE ...] [--dry-run]"
+    local name="" branch="dev" commit="" vars="[]" dry_run=0 pair key
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --branch=|--commit=) die "$1 requires a value" ;;
+            --branch=*) branch="${1#--branch=}" ;;
+            --commit=*)
+                commit=$(printf '%s' "${1#--commit=}" | tr 'A-F' 'a-f')
+                [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "--commit must be a full 40-character sha, got: $commit" ;;
+            --var=*)
+                pair="${1#--var=}"
+                [[ "$pair" == *=* ]] || die "--var must be KEY=VALUE (an empty value is KEY=)"
+                # First = only: the value may contain more of them.
+                key="${pair%%=*}"
+                [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "--var has an invalid variable name: '$key'"
+                [[ $(jq -n --argjson v "$vars" --arg k "$key" 'any($v[]; .key == $k)') == false ]] \
+                    || die "--var=$key is given more than once"
+                vars=$(jq -nc --argjson v "$vars" --arg k "$key" --arg val "${pair#*=}" '$v + [{key: $k, value: $val}]') ;;
+            --dry-run)  dry_run=1 ;;
+            -*)         die "Unknown option: $1 (options take the --opt=value form)" ;;
+            "")         die "$usage_line" ;;
+            *)
+                [[ -z "$name" ]] || die "Exactly one pipeline name is allowed, got: '$name' and '$1'"
+                name="$1" ;;
+        esac
+        shift
+    done
+    [[ -n "$name" ]] || die "$usage_line"
+
+    local payload
+    payload=$(jq -nc --arg name "$name" --arg branch "$branch" --arg commit "$commit" --argjson vars "$vars" '
+        {target: ({type: "pipeline_ref_target", ref_type: "branch", ref_name: $branch,
+                   selector: {type: "custom", pattern: $name}}
+                  + (if $commit != "" then {commit: {type: "commit", hash: $commit}} else {} end))}
+        + (if ($vars | length) > 0 then {variables: $vars} else {} end)')
+    if [[ $dry_run -eq 1 ]]; then
+        echo "$payload"
+        return 0
+    fi
+
+    local unknown="It is unknown whether the pipeline started. Do not run this again before checking: bbb pipeline list --branch=${branch} --limit=5"
+    local resp rc=0 code body msg
+    resp=$(api_post_once "/pipelines/" "$payload") || rc=$?
+    case "$rc" in
+        0) ;;
+        # Failed before a connection existed: name lookup or connect.
+        5|6|7) die "network error contacting Bitbucket (curl exit $rc): nothing was started" ;;
+        *) die "no answer from Bitbucket (curl exit $rc). $unknown" ;;
+    esac
+    code=$(printf '%s\n' "$resp" | tail -n1)
+    body=$(printf '%s\n' "$resp" | sed '$d')
+    msg=$(printf '%s' "$body" | jq -r '[.error.message, .error.detail] | map(strings) | join(" - ")' 2>/dev/null) || msg=""
+    case "$code" in
+        2??) ;;
+        401|403) die "the token has no right to start pipelines (HTTP $code; it needs write:pipeline:bitbucket)${msg:+: $msg}" ;;
+        408|5??) die "Bitbucket answered HTTP $code${msg:+: $msg}. $unknown" ;;
+        4??) die "Bitbucket refused to start custom pipeline '$name' on branch '$branch' (HTTP $code)${msg:+: $msg}. Check that the branch exists and its bitbucket-pipelines.yml defines custom: $name" ;;
+        *) die "unexpected answer from Bitbucket (HTTP ${code:-none}). $unknown" ;;
+    esac
+
+    local build uuid
+    build=$(printf '%s' "$body" | jq -r '.build_number // empty' 2>/dev/null) || build=""
+    uuid=$(printf '%s' "$body" | jq -r '.uuid // empty' 2>/dev/null) || uuid=""
+    [[ "$build" =~ ^[0-9]+$ && -n "$uuid" ]] || die "Bitbucket accepted the request (HTTP $code) but returned no build number. $unknown"
+
+    local got problems
+    if ! got=$(api_get --soft "/pipelines/$(urlencode "$uuid")") \
+        || ! problems=$(printf '%s' "$got" | jq -r --argjson build "$build" --arg name "$name" \
+            --arg branch "$branch" --arg commit "$commit" '
+            def check(what; want; have): if want == have then empty
+                else "\(what): asked for \(want), got \(have // "nothing")" end;
+            check("build number"; $build; .build_number),
+            check("pipeline type"; "custom"; (.target.selector.type // "" | ascii_downcase)),
+            check("pipeline name"; $name; .target.selector.pattern),
+            check("branch"; $branch; .target.ref_name),
+            (if $commit != "" then check("commit"; $commit; .target.commit.hash) else empty end)' 2>/dev/null); then
+        echo "ERROR: pipeline #${build} started, but it could not be read back. Do not run this again; check it with: bbb pipeline show ${build}" >&2
+        echo "build=${build}"
+        return 1
+    fi
+    printf '%s' "$got" | jq -r --arg build "$build" \
+        --arg url "https://bitbucket.org/${WORKSPACE}/${REPO}/pipelines/results/" "$JQ_NORM$JQ_PIPELINE"'
+        "Pipeline #\($build) started",
+        "Name:     \(pname)",
+        "Branch:   \(pbranch)",
+        "Commit:   \(.target.commit.hash // "?")",
+        "State:    \(pstate)",
+        "URL:      \($url)\($build)"'
+    if [[ -n "$problems" ]]; then
+        echo "ERROR: pipeline #${build} started, but it is not what was asked:" >&2
+        printf '%s\n' "$problems" >&2
+        echo "build=${build}"
+        return 1
+    fi
+    echo "build=${build}"
 }
 
 # pr logs <id> [--step=N] — log of the newest pipeline for the PR's source branch.
@@ -2109,6 +2323,28 @@ command_help() {
         "pr delete-comment") echo "Usage: bbb pr delete-comment <pr_id> <comment_id>" ;;
         "pr resolve") echo "Usage: bbb pr resolve <pr_id> <comment_id>" ;;
         "pr unresolve") echo "Usage: bbb pr unresolve <pr_id> <comment_id>" ;;
+        pipeline)
+            echo "Usage: bbb pipeline <run|list|show|log> ..."
+            echo ""
+            echo "  bbb pipeline run <name> [--branch=<branch>] [--commit=<sha>] [--var=KEY=VALUE ...] [--dry-run]"
+            echo "  bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]"
+            echo "  bbb pipeline show <build#>"
+            echo "  bbb pipeline log <build#> [--step=N]"
+            ;;
+        "pipeline run")
+            echo "Usage: bbb pipeline run <name> [--branch=<branch>] [--commit=<sha>] [--var=KEY=VALUE ...] [--dry-run]"
+            echo ""
+            echo "Start one custom: pipeline. The default branch is dev. Options take only the --opt=value form."
+            echo "  --commit=<sha>   full 40-character sha to run on, in the context of the branch"
+            echo "  --var=KEY=VALUE  pipeline variable, repeatable; split on the first =, and KEY= is an empty value"
+            echo "  --dry-run        print the request body and send nothing"
+            echo ""
+            echo "Do not pass secrets in --var: values are visible in the command line and in Bitbucket."
+            echo "The request is sent once and never retried. The run is read back, the last line of stdout is"
+            echo "build=<n>, and a wrong name, branch or commit exits non-zero. Needs write:pipeline:bitbucket."
+            ;;
+        "pipeline list") echo "Usage: bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]" ;;
+        "pipeline show") echo "Usage: bbb pipeline show <build#>" ;;
         "pipeline log") echo "Usage: bbb pipeline log <build#> [--step=N]" ;;
         raw) echo "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>" ;;
         raw-post) echo "Usage: bbb raw-post <endpoint> <json>" ;;
@@ -2151,6 +2387,10 @@ usage() {
     echo "  bbb pr delete-comment <pr_id> <comment_id>   Delete a comment"
     echo "  bbb pr resolve <pr_id> <comment_id>          Resolve a comment thread"
     echo "  bbb pr unresolve <pr_id> <comment_id>        Reopen a resolved comment thread"
+    echo "  bbb pipeline run <name> [--branch=<branch>] [--commit=<sha>] [--var=KEY=VALUE ...] [--dry-run]"
+    echo "                                               Start one custom: pipeline (default branch: dev)"
+    echo "  bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]  Recent pipelines"
+    echo "  bbb pipeline show <build#>                   Pipeline state, steps and durations"
     echo "  bbb pipeline log <build#> [--step=N]         Pipeline step log by build number"
     echo "  bbb raw [--text | --output=<file> [--force]] <endpoint>"
     echo "                                                  Raw GET  (--text skips jq, e.g. for logs; --output saves bytes)"
@@ -2229,6 +2469,9 @@ main() {
             local psubcmd="$1"
             shift
             case "$psubcmd" in
+                run)  cmd_pipeline_run "$@" ;;
+                list) cmd_pipeline_list "$@" ;;
+                show) cmd_pipeline_show "$@" ;;
                 log)  cmd_pipeline_log "$@" ;;
                 *)    usage; exit 1 ;;
             esac

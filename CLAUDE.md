@@ -73,7 +73,7 @@ Single-file bash script (`bbb`), divided into clearly-labeled sections. See [doc
 
 1. Usage docstring (header comment)
 2. Helpers (`die`, `resolve_script_dir`, `require_args`, `require_numeric`, `require_pipeline_scan`, `normalize_raw_endpoint`, `parse_reviewers`, `default_reviewer_ids`, `verify_reviewers`, `urlencode`, `resolve_workspace_repo`, `batch_action`, `JQ_NORM`)
-3. API helpers (`api_get`, `api_post`, `api_put` — each with `--soft`; `api_delete`; `api_get_to_file` for binary bodies)
+3. API helpers (`api_get`, `api_post`, `api_put` — each with `--soft`; `api_delete`; `api_post_once` for a POST that must never repeat; `api_get_to_file` for binary bodies)
 4. Commands (`cmd_pr_*`, `cmd_pipeline_*`, `cmd_raw*`)
 5. `usage()`
 6. `main()` router

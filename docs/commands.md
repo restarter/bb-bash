@@ -106,6 +106,51 @@ Pipelines are matched **client-side**. PR-triggered pipelines carry `target.sour
 
 ---
 
+## pipeline run
+
+**Synopsis:** `bbb pipeline run <name> [--branch=<branch>] [--commit=<sha>] [--var=KEY=VALUE ...] [--dry-run]`
+
+**Description:** Start one `custom:` pipeline from `bitbucket-pipelines.yml`, read it back, and print its build number, name, branch, commit, state and URL. The last line of stdout is machine-readable: `build=2740`.
+
+- `--branch=<branch>`: the branch to run on, default `dev`.
+- `--commit=<sha>`: a full 40-character sha to run on, in the context of the branch.
+- `--var=KEY=VALUE`: a pipeline variable, repeatable. Split on the first `=` only; `--var=KEY=` sends an empty value. A key given twice is refused.
+- `--dry-run`: print the JSON request body and send nothing.
+
+Options are accepted only in the `--opt=value` form.
+
+**Do not pass secrets in `--var`.** Values are visible in the command line and in Bitbucket; secured variables are not supported.
+
+**One request, never a retry.** A second request is a second run. After a timeout or a 5xx the command says that the result is unknown; look with `bbb pipeline list` before running it again.
+
+**Exit status:** non-zero when Bitbucket refuses the run, when the result is unknown, and when the run that started differs from the request in name, branch or commit or cannot be read back. In the last two cases the run exists, so `build=<n>` is still the last line of stdout.
+
+**Required scopes:** `read:pipeline:bitbucket`, `write:pipeline:bitbucket`
+
+**Example:** `bbb pipeline run full-tests --branch=dev --var=TARGET=dev`
+
+---
+
+## pipeline list
+
+**Synopsis:** `bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]`
+
+**Description:** List recent pipelines, newest first. `--limit` is 1-100, default 20. `--branch` also matches PR pipelines by their source branch; `--name` matches the pipeline name in `bitbucket-pipelines.yml` exactly. Filters are applied to the 100 most recent pipelines, and the output says so when older ones could still match.
+
+**Required scopes:** `read:pipeline:bitbucket`
+
+---
+
+## pipeline show
+
+**Synopsis:** `bbb pipeline show <build#>`
+
+**Description:** Show one pipeline: state, name, branch, commit, creator, duration, URL, and every step with its state and duration. The step numbers are the ones `pipeline log --step=N` takes.
+
+**Required scopes:** `read:pipeline:bitbucket`
+
+---
+
 ## pipeline log
 
 **Synopsis:** `bbb pipeline log <build#> [--step=N]`
@@ -453,7 +498,7 @@ bbb install-agent --rule --skill --global        # backward-compatible granular 
 - `BB_BASH_REMOTE=<name>` — force a specific git remote for workspace/repo resolution
 - `BB_BASH_WORKSPACE=<ws>` + `BB_BASH_REPO=<repo>` — used only when no Bitbucket remote is found (e.g. outside a git repo); does not override a detected remote
 - `BB_BASH_BATCH_DELAY=<seconds>` — delay between batch API calls (default `0.3`; set `0` in tests)
-- `BB_BASH_PIPELINE_SCAN=<n>` — how many recent pipelines `pr checks` / `pr logs` / `pipeline log` scan for a match (default `20`, max `100` — Bitbucket's `pagelen` cap; a larger value is rejected rather than silently truncated)
+- `BB_BASH_PIPELINE_SCAN=<n>` — how many recent pipelines `pr checks` / `pr logs` / `pipeline log` / `pipeline show` scan for a match (default `20`, max `100` — Bitbucket's `pagelen` cap; a larger value is rejected rather than silently truncated)
 - `BB_BASH_MAX_PAGES=<n>` — maximum pages followed by complete collection readers (default `100`, max `1000`). If more pages remain, fetched values are rendered and an explicit truncation warning is printed.
 - `BB_BASH_EMAIL` / `BB_BASH_TOKEN` — credentials (loaded from `.env` next to script by default)
 - `BB_BASH_USER_ONLY=1` — installer-only; force `~/.local/bin` (see [`../scripts/install.sh`](../scripts/install.sh))
