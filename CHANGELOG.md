@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `bbb pipeline run <name>` starts one `custom:` pipeline, with `--branch`, `--commit`, repeatable `--var=KEY=VALUE` and `--dry-run`. The request is sent once and never retried, the run is read back, and the last line is `build=<n>`. Needs the `write:pipeline:bitbucket` scope (bb-bash-fqh).
+- `bbb pipeline list` and `bbb pipeline show <build#>` show recent pipelines and one pipeline's state, steps and durations (bb-bash-fqh).
+- `bbb help pipeline` lists the pipeline commands (bb-bash-fqh).
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

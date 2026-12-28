@@ -26,7 +26,8 @@ Go to https://id.atlassian.com/manage-profile/security/api-tokens. Required scop
 - `read:repository:bitbucket`
 - `read:pullrequest:bitbucket`
 - `write:pullrequest:bitbucket`
-- `read:pipeline:bitbucket` — *optional; `bbb pr checks` omits its Pipelines section gracefully without it, but `bbb pr logs` and `bbb pipeline log` require it*
+- `read:pipeline:bitbucket` — *optional; `bbb pr checks` omits its Pipelines section gracefully without it, but `bbb pr logs` and the `bbb pipeline` commands require it*
+- `write:pipeline:bitbucket` — *optional; only for `bbb pipeline run`*
 
 ### 2. Configure credentials
 
@@ -106,6 +107,9 @@ bbb pr diff 42
 bbb pr checks 42                         # CI + pipelines status
 bbb pr logs 42                           # log of the newest pipeline for this PR
 bbb pipeline log 137                     # log by pipeline build number
+bbb pipeline list --branch=dev           # recent pipelines
+bbb pipeline show 137                    # state, steps, durations
+bbb pipeline run full-tests --branch=dev --var=TARGET=dev   # start a custom: pipeline (--dry-run: print the request only)
 bbb pr comments 42                       # all general + inline comments, newest first
 
 bbb pr comment 42 "general comment"
