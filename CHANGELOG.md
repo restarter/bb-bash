@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `bbb pipeline stop <build#>` asks Bitbucket to stop a running pipeline and prints the state read back. A pipeline that has already finished is reported with a non-zero exit. Needs the `write:pipeline:bitbucket` scope (bb-bash-t0p).
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

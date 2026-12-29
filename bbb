@@ -43,6 +43,7 @@
 #   bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]
 #                                                 - Recent pipelines, newest first
 #   bbb pipeline show <build#>                 - Pipeline state, steps and durations
+#   bbb pipeline stop <build#>                 - Stop a running pipeline
 #   bbb pipeline log <build#> [--step=N]       - Pipeline step log by build number
 #   bbb raw [--text | --output=<file> [--force]] <endpoint>
 #                                                 - Raw API call (GET; --text skips jq, --output writes bytes to a file)
@@ -1644,6 +1645,42 @@ cmd_pipeline_show() {
         end'
 }
 
+# pipeline stop <build#> — ask Bitbucket to stop a pipeline.
+# find_pipeline verifies the build number first, so a wrong lookup answer cannot
+# stop somebody else's run. The API only SIGNALS the stop (204), so the state is
+# read back and printed as it is, never claimed as "stopped".
+cmd_pipeline_stop() {
+    [[ $# -eq 1 ]] || die "Usage: bbb pipeline stop <build#>"
+    local build="$1"
+    require_numeric "build number" "$build"
+    find_pipeline "$build"
+
+    local endpoint state
+    endpoint="/pipelines/$(urlencode "$(echo "$PIPELINE_JSON" | jq -r '.uuid')")"
+    state=$(echo "$PIPELINE_JSON" | jq -r "$JQ_NORM"'if .state.name == "COMPLETED" then pstate else "" end')
+    [[ -z "$state" ]] || die "Pipeline #${build} has already finished [${state}]: nothing to stop"
+
+    local resp rc=0 code msg
+    resp=$(api_post_once "${endpoint}/stopPipeline" '{}') || rc=$?
+    [[ $rc -eq 0 ]] || die "no answer from Bitbucket (curl exit $rc). It is unknown whether pipeline #${build} is stopping; check: bbb pipeline show ${build}"
+    code=$(printf '%s\n' "$resp" | tail -n1)
+    msg=$(printf '%s\n' "$resp" | sed '$d' | jq -r '[.error.message, .error.detail] | map(strings) | join(" - ")' 2>/dev/null) || msg=""
+    case "$code" in
+        2??) ;;
+        400) die "Bitbucket refused to stop pipeline #${build} (HTTP 400)${msg:+: $msg}. It may have just finished; check: bbb pipeline show ${build}" ;;
+        401|403) die "the token has no right to stop pipelines (HTTP $code; it needs write:pipeline:bitbucket)${msg:+: $msg}" ;;
+        *) die "could not stop pipeline #${build} (HTTP ${code:-none})${msg:+: $msg}. Check: bbb pipeline show ${build}" ;;
+    esac
+
+    local body
+    if body=$(api_get --soft "$endpoint" 2>/dev/null) \
+        && state=$(echo "$body" | jq -r "$JQ_NORM"'pstate' 2>/dev/null) && [[ -n "$state" ]]; then
+        echo "Pipeline #${build}: stop requested, state now: ${state}"
+    else
+        echo "Pipeline #${build}: stop requested, state could not be read back"
+    fi
+}
+
 # pipeline list [--branch=] [--name=] [--limit=] — recent pipelines, newest first.
 # Filtered client-side for the reason given at pipelines_for_pr. A bounded view:
 # with a filter it looks through the 100 most recent pipelines and says so when
@@ -2324,11 +2361,12 @@ command_help() {
         "pr resolve") echo "Usage: bbb pr resolve <pr_id> <comment_id>" ;;
         "pr unresolve") echo "Usage: bbb pr unresolve <pr_id> <comment_id>" ;;
         pipeline)
-            echo "Usage: bbb pipeline <run|list|show|log> ..."
+            echo "Usage: bbb pipeline <run|list|show|stop|log> ..."
             echo ""
             echo "  bbb pipeline run <name> [--branch=<branch>] [--commit=<sha>] [--var=KEY=VALUE ...] [--dry-run]"
             echo "  bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]"
             echo "  bbb pipeline show <build#>"
+            echo "  bbb pipeline stop <build#>"
             echo "  bbb pipeline log <build#> [--step=N]"
             ;;
         "pipeline run")
@@ -2345,6 +2383,7 @@ command_help() {
             ;;
         "pipeline list") echo "Usage: bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]" ;;
         "pipeline show") echo "Usage: bbb pipeline show <build#>" ;;
+        "pipeline stop") echo "Usage: bbb pipeline stop <build#>" ;;
         "pipeline log") echo "Usage: bbb pipeline log <build#> [--step=N]" ;;
         raw) echo "Usage: bbb raw [--text | --output=<file> [--force]] <endpoint>" ;;
         raw-post) echo "Usage: bbb raw-post <endpoint> <json>" ;;
@@ -2391,6 +2430,7 @@ usage() {
     echo "                                               Start one custom: pipeline (default branch: dev)"
     echo "  bbb pipeline list [--branch=<branch>] [--name=<name>] [--limit=<n>]  Recent pipelines"
     echo "  bbb pipeline show <build#>                   Pipeline state, steps and durations"
+    echo "  bbb pipeline stop <build#>                   Stop a running pipeline"
     echo "  bbb pipeline log <build#> [--step=N]         Pipeline step log by build number"
     echo "  bbb raw [--text | --output=<file> [--force]] <endpoint>"
     echo "                                                  Raw GET  (--text skips jq, e.g. for logs; --output saves bytes)"
@@ -2472,6 +2512,7 @@ main() {
                 run)  cmd_pipeline_run "$@" ;;
                 list) cmd_pipeline_list "$@" ;;
                 show) cmd_pipeline_show "$@" ;;
+                stop) cmd_pipeline_stop "$@" ;;
                 log)  cmd_pipeline_log "$@" ;;
                 *)    usage; exit 1 ;;
             esac
