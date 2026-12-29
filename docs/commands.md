@@ -151,6 +151,16 @@ Options are accepted only in the `--opt=value` form.
 
 ---
 
+## pipeline stop
+
+**Synopsis:** `bbb pipeline stop <build#>`
+
+**Description:** Ask Bitbucket to stop a pipeline and all of its unfinished steps, then print the state read back. Bitbucket only signals the stop, so the state can still be `running` right after the command; check with `pipeline show`. Exits non-zero when the pipeline has already finished, is not found, or the request fails.
+
+**Required scopes:** `read:pipeline:bitbucket`, `write:pipeline:bitbucket`
+
+---
+
 ## pipeline log
 
 **Synopsis:** `bbb pipeline log <build#> [--step=N]`
@@ -498,7 +508,7 @@ bbb install-agent --rule --skill --global        # backward-compatible granular 
 - `BB_BASH_REMOTE=<name>` — force a specific git remote for workspace/repo resolution
 - `BB_BASH_WORKSPACE=<ws>` + `BB_BASH_REPO=<repo>` — used only when no Bitbucket remote is found (e.g. outside a git repo); does not override a detected remote
 - `BB_BASH_BATCH_DELAY=<seconds>` — delay between batch API calls (default `0.3`; set `0` in tests)
-- `BB_BASH_PIPELINE_SCAN=<n>` — how many recent pipelines `pr checks` / `pr logs` / `pipeline log` / `pipeline show` scan for a match (default `20`, max `100` — Bitbucket's `pagelen` cap; a larger value is rejected rather than silently truncated)
+- `BB_BASH_PIPELINE_SCAN=<n>` — how many recent pipelines `pr checks` / `pr logs` / `pipeline log` / `pipeline show` / `pipeline stop` scan for a match (default `20`, max `100` — Bitbucket's `pagelen` cap; a larger value is rejected rather than silently truncated)
 - `BB_BASH_MAX_PAGES=<n>` — maximum pages followed by complete collection readers (default `100`, max `1000`). If more pages remain, fetched values are rendered and an explicit truncation warning is printed.
 - `BB_BASH_EMAIL` / `BB_BASH_TOKEN` — credentials (loaded from `.env` next to script by default)
 - `BB_BASH_USER_ONLY=1` — installer-only; force `~/.local/bin` (see [`../scripts/install.sh`](../scripts/install.sh))

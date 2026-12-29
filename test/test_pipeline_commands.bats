@@ -224,6 +224,67 @@ LIST_BODY='{"values":[
     contains "$output" '*Pipeline #7 not found*'
 }
 
+RUNNING='{"uuid":"{p-1}","build_number":7,"state":{"name":"IN_PROGRESS"}}'
+STOPPED='{"uuid":"{p-1}","build_number":7,"state":{"name":"COMPLETED","result":{"name":"STOPPED"}}}'
+
+@test "pipeline stop: one POST to stopPipeline by uuid, then the state read back" {
+    stub_curl_seq 200 "$RUNNING" 204 '' 200 "$STOPPED"
+    export BB_BASH_WORKSPACE=testws BB_BASH_REPO=testrepo
+    run "$BB_BASH_SCRIPT" pipeline stop 7
+    [ "$status" -eq 0 ]
+    [ "$output" = "Pipeline #7: stop requested, state now: stopped" ]
+    contains "$(nth_curl_call 2)" '*-X POST*/pipelines/%7Bp-1%7D/stopPipeline'
+    [ "$(grep -c -- '-X POST' "$STUB_DIR/.calls")" -eq 1 ]
+}
+
+@test "pipeline stop: still running or unreadable afterwards is not claimed as stopped" {
+    stub_curl_seq 200 "$RUNNING" 204 '' 200 "$RUNNING"
+    run cmd_pipeline_stop 7
+    [ "$status" -eq 0 ]
+    contains "$output" '*state now: running'
+    stub_curl_seq 200 "$RUNNING" 204 '' 500 '{}'
+    run cmd_pipeline_stop 7
+    [ "$status" -eq 0 ]
+    contains "$output" '*could not be read back'
+}
+
+@test "pipeline stop: a finished or unknown pipeline sends no POST" {
+    stub_curl "$STOPPED" 200
+    run cmd_pipeline_stop 7
+    [ "$status" -ne 0 ]
+    contains "$output" '*#7 has already finished \[stopped\]*'
+    stub_curl_seq 404 '{}' 200 '{"values":[]}'
+    run cmd_pipeline_stop 7
+    [ "$status" -ne 0 ]
+    contains "$output" '*#7 not found*'
+    run cmd_pipeline_stop
+    [ "$status" -ne 0 ]
+    run cmd_pipeline_stop 7 8
+    [ "$status" -ne 0 ]
+    run cmd_pipeline_stop ../7
+    [ "$status" -ne 0 ]
+    [ "$(grep -c -- '-X POST' "$STUB_DIR/.calls")" -eq 0 ]
+}
+
+@test "pipeline stop: refusals exit non-zero with the reason" {
+    stub_curl_seq 200 "$RUNNING" 403 '{"error":{"message":"denied"}}'
+    run cmd_pipeline_stop 7
+    [ "$status" -ne 0 ]
+    contains "$output" '*no right to stop pipelines*write:pipeline:bitbucket*denied*'
+    stub_curl_seq 200 "$RUNNING" 400 '{"error":{"message":"completed"}}'
+    run cmd_pipeline_stop 7
+    [ "$status" -ne 0 ]
+    contains "$output" '*HTTP 400*completed*just finished*'
+    stub_curl_seq 200 "$RUNNING" 500 'oops'
+    run cmd_pipeline_stop 7
+    [ "$status" -ne 0 ]
+    contains "$output" '*HTTP 500*'
+    stub_curl_then_fail "$RUNNING" 28
+    run cmd_pipeline_stop 7
+    [ "$status" -ne 0 ]
+    contains "$output" '*unknown whether pipeline #7 is stopping*'
+}
+
 @test "pipeline group: run, list and show are routed, and the group has help" {
     export BB_BASH_WORKSPACE=testws BB_BASH_REPO=testrepo
     run "$BB_BASH_SCRIPT" pipeline run p0 --dry-run
@@ -241,7 +302,7 @@ LIST_BODY='{"values":[
     [ "$status" -ne 0 ]
     run "$BB_BASH_SCRIPT" help pipeline
     [ "$status" -eq 0 ]
-    contains "$output" '*pipeline run*pipeline list*pipeline show*pipeline log*'
+    contains "$output" '*pipeline run*pipeline list*pipeline show*pipeline stop*pipeline log*'
     run "$BB_BASH_SCRIPT" help pipeline run
     contains "$output" '*Do not pass secrets*'
 }
